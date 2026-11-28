@@ -20,7 +20,7 @@ use av_core::request_view::{
     query_params, request_view, QuerySeparator, RequestInput, RequestView,
 };
 use av_core::scrub::{ExtraPattern, ScrubEntry, Scrubber, ScrubberOptions};
-use av_core::secret::{ExposeSecret, SecretString};
+use av_core::secret::{ExposeSecret, SecretBytes, SecretString};
 use av_core::substitute::{self as sub, Occurrence, ProxyRequest, Region};
 use av_store::model::{
     CredentialRecord, GrantRecord, GrantState, PlaceholderRow, SessionRecord, SessionState,
@@ -190,6 +190,12 @@ pub struct ListenerInfo {
 }
 
 impl ListenerInfo {
+    /// The ioLite Browser proxy, whose `id` is its browser session's id.
+    /// Only the daemon builds a `ListenerInfo`; nothing a client sends can.
+    pub fn is_browser(&self) -> bool {
+        self.kind == crate::browser::LISTENER_KIND
+    }
+
     fn ctx(&self) -> ListenerContext {
         ListenerContext {
             id: Some(self.id.clone()),
@@ -233,6 +239,15 @@ impl GatewayRequest {
         self.listener.as_ref().map(ListenerInfo::ctx)
     }
 
+    /// The browser session this request runs as, when it came through the
+    /// ioLite Browser proxy.
+    fn browser_session(&self) -> Option<&str> {
+        self.listener
+            .as_ref()
+            .filter(|l| l.is_browser())
+            .map(|l| l.id.as_str())
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -243,6 +258,10 @@ impl GatewayRequest {
 
 /// A streamed (SSE) response body: scrubbed frames.
 pub type FrameStream = mpsc::Receiver<Vec<u8>>;
+
+/// ioLite Browser's CA as the proxy needs it: the certificate (DER), its
+/// private key when it can be opened, and whether the vault is locked.
+pub type BrowserCaState = (Vec<u8>, Option<SecretBytes>, bool);
 
 /// The gateway's answer. Ports the `{status, headers, body, requestId}`
 /// result of `Pipeline.handle`; a streamed response has `stream` instead.
@@ -384,6 +403,8 @@ pub struct PipelineState {
     spend_recovered: bool,
     allowed_hosts: Vec<String>,
     scrub_budget: (Option<usize>, Option<usize>),
+    /// Cookies held for ioLite Browser sessions.
+    pub jars: crate::browser::Jars,
 }
 
 impl Default for PipelineState {
@@ -397,6 +418,7 @@ impl Default for PipelineState {
             spend_recovered: false,
             allowed_hosts: ALLOWED_HOSTS.iter().map(|s| s.to_string()).collect(),
             scrub_budget: (None, None),
+            jars: Default::default(),
         }
     }
 }
@@ -508,6 +530,18 @@ struct Plan {
     approved_request_hash: Option<String>,
 }
 
+/// What [`Pipeline::plan_virtual`] cleared to go upstream: the final URL,
+/// header lines (custody tokens restored) and body (placeholders substituted).
+#[derive(Debug, Clone)]
+pub struct Planned {
+    /// The upstream URL.
+    pub url: String,
+    /// One `(name, value)` per header line.
+    pub headers: Vec<(String, String)>,
+    /// The body, substituted.
+    pub body: Option<Vec<u8>>,
+}
+
 /// A finished proxy step, as `#proxy` returns it.
 struct Proxied {
     status: u16,
@@ -586,6 +620,12 @@ impl Core {
 
     /// `#refuseBrowsers(req)`.
     fn pl_refuse_browsers(&self, req: &GatewayRequest) -> R<()> {
+        // On the ioLite Browser proxy these headers are the real site's: the
+        // browser is talking to github.com, not to the gateway, and sites
+        // check Origin. The refusal is for pages reaching the gateway itself.
+        if req.browser_session().is_some() {
+            return Ok(());
+        }
         let h = |n: &str| req.header(n).filter(|v| !v.is_empty());
         if h("origin").is_some() || h("sec-fetch-site").is_some() {
             return Err(dr(C::BrowserOrigin, "requests carrying Origin or Sec-Fetch-Site are refused", "browser_origin")
@@ -613,6 +653,27 @@ impl Core {
 
     /// `#authenticate(req, { touch })`.
     fn pl_authenticate(&mut self, req: &GatewayRequest, touch: bool) -> R<SessionRecord> {
+        // ioLite Browser: the proxy has already named the session, from a
+        // placeholder carrying this vault's checksum or from a custody token
+        // only the vault could have minted (`pl_browser_session_for`).
+        if let Some(sid) = req.browser_session() {
+            let opts = UsableOptions {
+                peek: !touch,
+                record: false,
+            };
+            let session = self
+                .vault
+                .session(sid)
+                .v()?
+                .ok_or_else(|| d(C::SessionRequired, "this browser session has ended"))?;
+            self.vault
+                .assert_session_usable(Some(&session), req.listener_ctx().as_ref(), opts)
+                .v()?;
+            if touch {
+                self.vault.touch_session(&session.id).v()?;
+            }
+            return Ok(session);
+        }
         let explicit = sub::get_header(&req.proxy(), "av-session")
             .map(str::to_string)
             .filter(|s| !s.is_empty());
@@ -692,6 +753,132 @@ impl Core {
         Err(d(C::SessionRequired, "no session carrier on this request")
             .next(json!({"cli": ["agent-vault session create --cred <slug>"], "mcp": {"tool": "vault_request_session"}}))
             .hinted("Send Authorization: Bearer <session token>, or a placeholder at a declared header site."))
+    }
+
+    /// The hosts the ioLite Browser proxy decrypts: every host a stored
+    /// credential may reach. A placeholder can only ever be used at one of
+    /// them; every other host is tunneled blind.
+    pub fn pl_browser_guarded(&self) -> R<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for c in self.vault.list_credentials().v()? {
+            let profile_hosts: Vec<String> = av_core::profiles::get_profile(&c.kind)
+                .map(|p| p.hosts.iter().map(|h| h.to_string()).collect())
+                .unwrap_or_default();
+            let connector_host = c.connector.get("host").and_then(Value::as_str);
+            for h in policy::credential_host_ceiling(connector_host, &profile_hosts) {
+                if !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// ioLite Browser: the session a request to `host` runs as. There is no
+    /// browser session to open: what the request carries names it.
+    ///
+    /// - A placeholder names its own session, as it does on any local
+    ///   listener. It must carry this vault's checksum; placeholders of two
+    ///   sessions in one request are refused.
+    /// - Failing that, a custody token names the session that holds it
+    ///   (cookies and tokens the vault kept for that host and path). When
+    ///   that session has ended, its jar is dropped and the request goes as
+    ///   it is: the site sees a worthless token and the browser is logged
+    ///   out.
+    /// - Neither: `None`. The request carries nothing of the vault's.
+    pub fn pl_browser_session_for(
+        &mut self,
+        host: &str,
+        path: &str,
+        texts: &[String],
+    ) -> R<Option<String>> {
+        let hits: Vec<_> = texts
+            .iter()
+            .flat_map(|t| av_core::detect::detect_all(t))
+            .collect();
+        if !hits.is_empty() {
+            let k_ph = self.vault.k_ph().v()?;
+            let mut sids: Vec<String> = Vec::new();
+            for h in &hits {
+                if !av_core::placeholder::verify(&k_ph, &h.parsed) {
+                    return Err(dr(
+                        C::PhMalformed,
+                        "that placeholder was not minted by this vault",
+                        "checksum",
+                    )
+                    .hinted("Ask for a placeholder with vault_get_placeholder."));
+                }
+                if !sids.contains(&h.parsed.sid) {
+                    sids.push(h.parsed.sid.clone());
+                }
+            }
+            if sids.len() > 1 {
+                return Err(d(
+                    C::PhCrossSession,
+                    "this request carries placeholders of two sessions",
+                ));
+            }
+            return Ok(sids.pop());
+        }
+        let owners = self.pl.jars.owners_in(host, path, texts);
+        if !owners.is_empty() && self.vault.k_ph().is_err() {
+            // Locked is not ended: the jar is kept for when it is unlocked.
+            return Err(d(
+                C::Locked,
+                "the vault is locked: this site's login is held there",
+            )
+            .hinted("Unlock it (agent-vault unlock), then reload the page."));
+        }
+        let sid = match owners.as_slice() {
+            [] => return Ok(None),
+            [one] => one.clone(),
+            _ => {
+                return Err(d(
+                    C::PhCrossSession,
+                    "this request carries custody tokens of two sessions",
+                ))
+            }
+        };
+        let usable = match self.vault.session(&sid).v()? {
+            Some(s) => self
+                .vault
+                .assert_session_usable(
+                    Some(&s),
+                    None,
+                    UsableOptions {
+                        peek: true,
+                        record: false,
+                    },
+                )
+                .is_ok(),
+            None => false,
+        };
+        if !usable {
+            self.pl.jars.drop_session(&sid);
+            return Ok(None);
+        }
+        Ok(Some(sid))
+    }
+
+    /// ioLite Browser's CA: its certificate, its private key (which opens
+    /// while the vault is locked; see `Vault::browser_ca`), and whether the
+    /// vault is locked. Made and stored the first time it is needed.
+    pub fn pl_browser_ca(&mut self) -> R<Option<BrowserCaState>> {
+        let locked = self.vault.k_ph().is_err();
+        match self.vault.browser_ca() {
+            Ok(Some((cert, key))) => return Ok(Some((cert, Some(key), locked))),
+            Ok(None) => {}
+            Err(_) => {
+                // An earlier build's CA, sealed under the vault key, while
+                // locked: its key opens once the vault is unlocked.
+                if let Some(cert) = self.vault.browser_ca_cert().v()? {
+                    return Ok(Some((cert, None, locked)));
+                }
+            }
+        }
+        let (cert, key) = crate::browser::BrowserCa::make().map_err(|e| internal(e.to_string()))?;
+        self.vault.put_browser_ca(&cert, &key).v()?;
+        Ok(Some((cert, Some(SecretBytes::from(key)), locked)))
     }
 
     fn pl_check_quarantine(cred: &CredentialRecord) -> R<()> {
@@ -1711,6 +1898,8 @@ impl Core {
                 "the vault is already locked, so nothing can be revoked",
             ));
         }
+        // Every browser session ends, so every cookie held for one goes.
+        self.pl.jars.clear();
         let denied_approvals = self.pl_deny_approvals(
             &ApprovalFilter {
                 all: true,
@@ -2229,7 +2418,10 @@ impl Core {
             });
         }
 
-        if subs.is_empty() && !assume_placeholder {
+        // A browser loads pages that carry no credential at all; nothing is
+        // injected into them. Everywhere else a request without a placeholder
+        // is a mistake worth naming.
+        if subs.is_empty() && !assume_placeholder && req.browser_session().is_none() {
             let sites = cred
                 .fields
                 .iter()
@@ -2570,10 +2762,16 @@ impl Core {
             if token_re.is_match(v) {
                 continue;
             }
+            // ioLite Browser: a custody token goes back as the real cookie
+            // value, only to a host and path the cookie belongs to.
+            let v = match req.browser_session() {
+                Some(sid) => self.pl.jars.restore(sid, &decision.host, &decision.path, v),
+                None => v.clone(),
+            };
             // Each field line goes upstream as its own line, in the order
             // it arrived; repeats are never joined, so the upstream reads
             // exactly the lines that were checked and substituted.
-            headers.push((n.clone(), vec![v.clone()]));
+            headers.push((n.clone(), vec![v]));
         }
         let authority = match &route.port {
             Some(p) => format!("{}:{p}", decision.host),
@@ -2584,7 +2782,14 @@ impl Core {
         if let Some(b) = outgoing.body.as_ref().filter(|b| !b.is_empty()) {
             put_header(&mut headers, "content-length", b.len().to_string());
         }
-        let wire_path = policy::encode_path_for_wire(&decision.path);
+        let mut wire_path = policy::encode_path_for_wire(&decision.path);
+        // ioLite Browser: a page's trailing slash is part of its address
+        // (`/wp-admin/`, `/socket.io/`); dropping it sends a browser into a
+        // redirect loop. The decided path is unchanged; agent traffic keeps
+        // the normalized form.
+        if req.browser_session().is_some() && req.path.ends_with('/') && !wire_path.ends_with('/') {
+            wire_path.push('/');
+        }
         let scheme = if route.scheme == "http" {
             "http"
         } else {
@@ -3427,10 +3632,31 @@ impl Pipeline {
         );
         let enc_c = encoding.clone();
         let stopped_c = stopped.clone();
+        let browser_sid = ctx
+            .listener
+            .as_ref()
+            .filter(|l| l.is_browser())
+            .map(|l| l.id.clone());
+        let browser_host = plan.decision.host.clone();
         let (kit, out_headers, header_redactions, audit_path) = self
             .shared
             .run(move |core| -> R<_> {
-                let mut kit = core.pl_scrub_kit(&injected)?;
+                // ioLite Browser: cookies a guarded host sets stay here, and the
+                // browser gets a custody token for each. The held values join
+                // the scrubber, so a page that echoes one shows the token.
+                let mut entries = injected.clone();
+                let mut custody: Vec<String> = Vec::new();
+                if let Some(sid) = &browser_sid {
+                    for (n, v) in &up_headers {
+                        if n.eq_ignore_ascii_case("set-cookie") {
+                            if let Some(line) = core.pl.jars.take_custody(sid, &browser_host, &decision_path, v) {
+                                custody.push(line);
+                            }
+                        }
+                    }
+                    entries.extend(core.pl.jars.scrub_entries(sid));
+                }
+                let mut kit = core.pl_scrub_kit(&entries)?;
                 let audit_path = Core::redact_placeholders(&kit.check.scrub(decision_path.split('?').next().unwrap_or("")).text);
                 let mut out_headers: Vec<(String, String)> = Vec::new();
                 if let Some(s) = &stopped_c {
@@ -3452,6 +3678,10 @@ impl Pipeline {
                     let s = kit.check.scrub(v);
                     header_redactions += s.redactions;
                     set_header(&mut out_headers, &lower, s.text);
+                }
+                // One line per cookie: Set-Cookie is the header that may repeat.
+                for line in custody {
+                    out_headers.push(("set-cookie".into(), line));
                 }
                 if is_sse {
                     core.audit("response.streamed", json!({"request_id": rid, "content_type": "text/event-stream", "content_encoding": audit_encoding(&enc_c)}))?;
@@ -3550,7 +3780,31 @@ impl Pipeline {
             return Err(dr(C::Unscannable, "the response nested encodings deeper than could be decoded within budget, so it could not be fully scrubbed", "scrub_budget")
                 .hinted("The response was discarded rather than passed through part-scanned."));
         }
-        let body = latin1_bytes(&scrubbed.text);
+        let mut body = latin1_bytes(&scrubbed.text);
+        // ioLite Browser: a token a guarded API mints in a JSON body (a login's
+        // `accessToken`) is taken into custody; the page stores the custody token.
+        if let Some(sid) = ctx
+            .listener
+            .as_ref()
+            .filter(|l| l.is_browser())
+            .map(|l| l.id.clone())
+        {
+            if content_type.contains("json") {
+                if let Ok(mut v) = serde_json::from_slice::<Value>(&body) {
+                    let host = plan.decision.host.clone();
+                    let (changed, v) = self
+                        .shared
+                        .run(move |core| {
+                            let c = core.pl.jars.capture_json(&sid, &host, &mut v);
+                            (c, v)
+                        })
+                        .await?;
+                    if changed {
+                        body = serde_json::to_vec(&v).unwrap_or(body);
+                    }
+                }
+            }
+        }
         let redactions = scrubbed.redactions + header_redactions;
         let route_c = route.clone();
         let (rid, last_row, approved) = (
@@ -3763,6 +4017,175 @@ impl Pipeline {
             });
         });
         out_rx
+    }
+
+    /// ioLite Browser: every check and the substitution for a request the
+    /// caller carries itself (a WebSocket upgrade, or a Feathers call inside
+    /// a WebSocket message), audited as allowed, with nothing sent. A denial,
+    /// or a request held for a human, comes back as the response to give.
+    pub async fn plan_virtual(&self, req: GatewayRequest) -> Result<Planned, Box<GatewayResponse>> {
+        let mut ctx = Ctx {
+            request_id: av_store::ids::id::request(),
+            started: now_ms(),
+            method: req.method.clone(),
+            path: req.path.clone(),
+            listener: req.listener.clone(),
+            consumed: Vec::new(),
+            upstream_opened: false,
+            spent_approval: None,
+            session: None,
+            route: None,
+            resources: Resources::default(),
+            presented: Vec::new(),
+        };
+        let (ctx, out) = match self
+            .shared
+            .run(move |core| {
+                let r = core.pl_phase_a(req, &mut ctx);
+                (ctx, r)
+            })
+            .await
+        {
+            Ok(x) => x,
+            Err(e) => return Err(Box::new(internal_response(e))),
+        };
+        match out {
+            Err(e) => Err(Box::new(self.finish(ctx, Err(e)).await)),
+            Ok((_, Checked1::Done(p))) => Err(Box::new(self.finish(ctx, Ok(p)).await)),
+            Ok((_, Checked1::Would(..))) => Err(Box::new(internal_response(internal(
+                "preflight result in plan_virtual",
+            )))),
+            Ok((_, Checked1::Send(plan))) => {
+                let planned = Planned {
+                    url: plan.url.clone(),
+                    headers: lines(&plan.headers),
+                    body: plan.body.clone(),
+                };
+                let audit_path =
+                    Core::redact_placeholders(plan.decision.path.split('?').next().unwrap_or(""));
+                let done = Proxied {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    stream: None,
+                    host: plan.decision.host.clone(),
+                    path_rule: plan.decision.path_rule,
+                    route_rule: plan.decision.route_rule,
+                    audit_path: Some(audit_path),
+                    redactions: 0,
+                    spend: None,
+                };
+                let r = self.finish(ctx, Ok(done)).await;
+                if r.error.is_some() {
+                    return Err(Box::new(r));
+                }
+                Ok(planned)
+            }
+        }
+    }
+
+    /// ioLite Browser: custody tokens in a message bound for `host` go back
+    /// to their real values, whichever session holds them.
+    pub async fn browser_restore(&self, host: String, text: String) -> String {
+        let fallback = text.clone();
+        self.shared
+            .run(move |core| core.pl.jars.restore_any(&host, "/", &text))
+            .await
+            .unwrap_or(fallback)
+    }
+
+    /// ioLite Browser: the hosts its proxy decrypts (see
+    /// [`Core::pl_browser_guarded`]). Empty when they cannot be read.
+    pub async fn browser_guarded(&self) -> Vec<String> {
+        self.shared
+            .run(|core| core.pl_browser_guarded())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    /// ioLite Browser: the session a request runs as (see
+    /// [`Core::pl_browser_session_for`]). A refusal is the response to give.
+    pub async fn browser_session_for(
+        &self,
+        host: String,
+        path: String,
+        texts: Vec<String>,
+    ) -> Result<Option<String>, Box<GatewayResponse>> {
+        match self
+            .shared
+            .run(move |core| core.pl_browser_session_for(&host, &path, &texts))
+            .await
+        {
+            Ok(Ok(sid)) => Ok(sid),
+            Ok(Err(e)) => Err(Box::new(GatewayResponse {
+                status: e.http(),
+                headers: vec![
+                    ("content-type".into(), "application/problem+json".into()),
+                    ("av-decision".into(), "deny".into()),
+                ],
+                body: js_pretty(&e.to_problem()).into_bytes(),
+                stream: None,
+                request_id: None,
+                error: Some(e),
+            })),
+            Err(e) => Err(Box::new(internal_response(e))),
+        }
+    }
+
+    /// ioLite Browser: a request that carries nothing of the vault's goes to
+    /// the site as it is, through the same network as the gateway.
+    pub async fn browser_passthrough(
+        &self,
+        req: UpstreamRequest,
+    ) -> Result<UpstreamResponse, UpstreamError> {
+        self.upstream.send(req).await
+    }
+
+    /// ioLite Browser's CA (see [`Core::pl_browser_ca`]).
+    pub async fn browser_ca(&self) -> Option<BrowserCaState> {
+        self.shared
+            .run(|core| core.pl_browser_ca())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+    }
+
+    /// ioLite Browser: a message from `host` on its way to the browser.
+    /// Tokens it mints are taken into custody, then every held or stored
+    /// secret is scrubbed. `None` when it could not be scrubbed: it is not
+    /// passed on unread.
+    pub async fn browser_frame_down(
+        &self,
+        sid: String,
+        host: String,
+        text: String,
+    ) -> Option<String> {
+        self.shared
+            .run(move |core| -> R<String> {
+                let mut text = text;
+                let (head, json) = match crate::browser_ws::parse_packet(&text) {
+                    Some(p) => (p.head.clone(), p.json.clone()),
+                    None => (String::new(), text.clone()),
+                };
+                if let Ok(mut v) = serde_json::from_str::<Value>(&json) {
+                    if core.pl.jars.capture_json(&sid, &host, &mut v) {
+                        text = format!("{head}{v}");
+                    }
+                }
+                let entries = core.pl.jars.scrub_entries(&sid);
+                let mut kit = core.pl_scrub_kit(&entries)?;
+                let s = kit.check.scrub(&text);
+                if s.unscannable {
+                    return Err(internal("unscannable"));
+                }
+                Ok(s.text)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
     }
 
     /// Would this request pass? Runs every check, sends nothing. Ports
