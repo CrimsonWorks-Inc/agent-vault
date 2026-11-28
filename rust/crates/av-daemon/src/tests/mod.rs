@@ -13,6 +13,7 @@ use crate::upstream::{
     Body, BoxFuture, Upstream, UpstreamError, UpstreamRequest, UpstreamResponse,
 };
 
+mod browser;
 mod companion;
 mod control;
 mod cred_proposals;
@@ -137,6 +138,7 @@ impl World {
                     ..Default::default()
                 },
                 notify,
+                browser_port: Some(0),
                 ..Default::default()
             },
         )

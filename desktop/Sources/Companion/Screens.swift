@@ -743,6 +743,11 @@ struct SettingsScreen: View {
         Card(title: "Settings") {
             Toggle("Show notifications", isOn: binding(prefs.notifications, .toggleNotifications))
                 .padding(.horizontal, 8).padding(.vertical, 3)
+            if let hint = macNotificationsHint(companion.macNotifications, prefs) {
+                Row(symbol: "bell.slash", text: hint, tint: Tint.waiting, chevron: false) {
+                    companion.perform(.notificationSettings)
+                }
+            }
             Toggle("Start at login", isOn: binding(prefs.autostart, .toggleAutostart))
                 .padding(.horizontal, 8).padding(.vertical, 3)
             Toggle("Without Touch ID, approve in Terminal with my passphrase", isOn: binding(prefs.terminal, .toggleTerminal))

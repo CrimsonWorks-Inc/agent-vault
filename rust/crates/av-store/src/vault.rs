@@ -101,6 +101,15 @@ pub const RULE_KEYS: [&str; 6] = [
 ];
 /// Most tripwire rules. Ports `MAX_TRIPWIRE_RULES` in `src/store/vault.js`.
 pub const MAX_TRIPWIRE_RULES: usize = 32;
+
+/// The kv row holding ioLite Browser's CA.
+const BROWSER_CA_KV: &str = "browser_ca";
+/// The data key id an earlier build sealed its private key under.
+const BROWSER_CA_DEK_ID: &str = "browser-ca";
+/// The HKDF label of the device-derived key it is sealed under now.
+const BROWSER_CA_LABEL: &str = "av/browser/ca/device";
+/// The AAD binding the sealed key to its purpose.
+const BROWSER_CA_AAD: &str = "av/browser/ca";
 /// Most pinned hosts per credential. Ports `MAX_PIN_HOSTS` in
 /// `src/store/vault.js`.
 pub const MAX_PIN_HOSTS: usize = 4;
@@ -1382,6 +1391,13 @@ fn positive(n: Option<f64>) -> f64 {
         Some(n) if n.is_finite() && n > 0.0 => n,
         _ => f64::INFINITY,
     }
+}
+
+/// The key ioLite Browser's CA key is sealed under: derived from the device
+/// key alone, so it is there while the vault is locked.
+fn browser_ca_key(dir: &Path) -> Result<Key32> {
+    let device = read_device_key(dir)?;
+    Ok(crypto::hkdf(device.expose(), BROWSER_CA_LABEL))
 }
 
 fn read_device_key(dir: &Path) -> Result<Key32> {
@@ -3939,6 +3955,68 @@ impl Vault {
                 detail,
                 configured_at: record.configured_at,
             })
+        })
+    }
+
+    /// ioLite Browser's certificate authority, DER. Readable while locked:
+    /// a certificate is public, and the browser needs its key hash to start.
+    pub fn browser_ca_cert(&self) -> Result<Option<Vec<u8>>> {
+        let Some(v) = self.read(|c| rows::kv_get(c, BROWSER_CA_KV))? else {
+            return Ok(None);
+        };
+        use base64::Engine;
+        Ok(v.get("cert")
+            .and_then(|x| x.as_str())
+            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()))
+    }
+
+    /// ioLite Browser's CA certificate and its private key (PKCS#8 DER).
+    ///
+    /// The key is sealed under a key derived from the device key, not the
+    /// vault key, so it opens while the vault is locked: the browser keeps
+    /// loading pages, and anything that needs a credential is still refused
+    /// until the vault is unlocked. It is not a credential to any site, and
+    /// whoever can read the device key can already reach the browser on this
+    /// machine. A CA an earlier build sealed under the vault key is resealed
+    /// the first time it is opened while unlocked.
+    pub fn browser_ca(&mut self) -> Result<Option<(Vec<u8>, SecretBytes)>> {
+        let Some(v) = self.read(|c| rows::kv_get(c, BROWSER_CA_KV))? else {
+            return Ok(None);
+        };
+        let (Some(cert), Some(sealed)) = (self.browser_ca_cert()?, v.get("key").cloned()) else {
+            return Ok(None);
+        };
+        let sealed: crypto::SealedV2 = serde_json::from_value(sealed)?;
+        if v.get("sealed_by").and_then(Value::as_str) == Some("device") {
+            let key = crypto::open(&browser_ca_key(&self.dir)?, &sealed, BROWSER_CA_AAD)?;
+            return Ok(Some((cert, key)));
+        }
+        let vmk = self.vmk_key()?;
+        let key = crypto::open(
+            &crypto::dek(&vmk, BROWSER_CA_DEK_ID),
+            &sealed,
+            BROWSER_CA_AAD,
+        )?;
+        self.put_browser_ca(&cert, key.expose_secret())?;
+        Ok(Some((cert, key)))
+    }
+
+    /// Store ioLite Browser's CA: the certificate in the clear, the private
+    /// key sealed under the device-derived key (see [`Vault::browser_ca`]).
+    /// Replaces any earlier one. Works while locked.
+    pub fn put_browser_ca(&mut self, cert_der: &[u8], key_der: &[u8]) -> Result<()> {
+        let sealed = crypto::seal(&browser_ca_key(&self.dir)?, key_der, BROWSER_CA_AAD)?;
+        self.run(|t| {
+            use base64::Engine;
+            rows::kv_set(
+                t.c,
+                BROWSER_CA_KV,
+                &json!({
+                    "cert": base64::engine::general_purpose::STANDARD.encode(cert_der),
+                    "key": serde_json::to_value(&sealed)?,
+                    "sealed_by": "device",
+                }),
+            )
         })
     }
 

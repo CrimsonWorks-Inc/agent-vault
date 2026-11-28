@@ -710,6 +710,9 @@ pub struct DaemonOptions {
     pub pipeline: PipelineOptions,
     /// Notifier options (the webhook sender, for tests).
     pub notify: NotifierOptions,
+    /// ioLite Browser's proxy port on loopback (0 picks one); `None`, no
+    /// proxy. The service sets [`crate::browser::DEFAULT_BROWSER_PORT`].
+    pub browser_port: Option<u16>,
 }
 
 impl Default for DaemonOptions {
@@ -724,6 +727,7 @@ impl Default for DaemonOptions {
             ui_origins: Vec::new(),
             pipeline: PipelineOptions::default(),
             notify: NotifierOptions::default(),
+            browser_port: None,
         }
     }
 }
@@ -754,6 +758,10 @@ pub struct Daemon {
     >,
     passphrase_gate: tokio::sync::Mutex<()>,
     upstream_for_probe: Option<Arc<dyn crate::upstream::Upstream>>,
+    /// ioLite Browser's proxy, once bound.
+    pub(crate) browser: std::sync::OnceLock<Arc<crate::browser::BrowserProxy>>,
+    /// Tests only: where the browser proxy dials a guarded host's WebSocket.
+    pub(crate) browser_ws_target: crate::browser::WsTargetSlot,
 }
 
 impl Daemon {
@@ -790,6 +798,8 @@ impl Daemon {
             tasks: Mutex::new(Vec::new()),
             passphrase_gate: tokio::sync::Mutex::new(()),
             upstream_for_probe: probe_upstream,
+            browser: std::sync::OnceLock::new(),
+            browser_ws_target: Arc::new(Mutex::new(None)),
         });
         d.mcp.set_daemon(Arc::downgrade(&d));
         Ok(d)
@@ -863,6 +873,18 @@ impl Daemon {
             let me = me.clone();
             async move { me.on_gateway(req, None, peer).await }
         }));
+        if let Some(bp) = self.opts.browser_port {
+            // A taken port leaves ioLite Browser without its proxy, not the
+            // vault without its gateway.
+            match self.start_browser_proxy(bp).await {
+                Ok(p) => {
+                    let _ = self.browser.set(p);
+                }
+                Err(e) => eprintln!(
+                    "agent-vault: the ioLite Browser proxy did not bind 127.0.0.1:{bp}: {e}"
+                ),
+            }
+        }
         if let Some(sock) = self.opts.socket_path.clone() {
             let limit = if cfg!(target_os = "macos") { 104 } else { 108 };
             let len = sock.as_os_str().len();
@@ -933,6 +955,19 @@ impl Daemon {
             .await
             .ok();
         Ok(())
+    }
+
+    /// The browser proxy's loops end with the daemon, like the gateway's.
+    pub(crate) fn spawn_browser_loop(
+        &self,
+        fut: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        self.spawn_loop(fut)
+    }
+
+    /// ioLite Browser's proxy port, once bound.
+    pub fn browser_port(&self) -> Option<u16> {
+        self.browser.get().map(|p| p.port)
     }
 
     fn spawn_loop(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {

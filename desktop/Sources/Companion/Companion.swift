@@ -28,6 +28,9 @@ final class Companion: ObservableObject {
     /// Keys being checked against their services. A check runs on its own,
     /// so the island can close, and says how it went when it is done.
     @Published private(set) var checking: Set<String> = []
+    /// What macOS does with the companion's notifications: checked on every
+    /// refresh, since only System Settings changes it.
+    @Published private(set) var macNotifications: MacNotifications = .shown
 
     struct Banner: Equatable {
         var text: String
@@ -89,6 +92,11 @@ final class Companion: ObservableObject {
         guard !isStopping else { return }
         let now = Date()
         let said = notices(snapshot, snap, now: now, memo: &memo)
+        Notifier.check { [weak self] state in
+            guard let self, state != self.macNotifications else { return }
+            self.macNotifications = state
+            self.redraw()
+        }
         snapshot = snap
         self.now = now
         touchId = CompanionCore.touchId(snap.enrollment, localKeyId: Enclave.keyId, available: Enclave.available,
@@ -96,7 +104,7 @@ final class Companion: ObservableObject {
         touchIdUnlock = touchId == .ready && snap.enrollment?.unlock == true && Enclave.hasUnlockKey
         redraw()
         for notice in said {
-            tell(notice.text(placement))
+            tell(notice.text(placement), title: notice.title)
             onNotice?(notice)
         }
         welcomeOnce()
@@ -107,7 +115,7 @@ final class Companion: ObservableObject {
     }
 
     private func redraw() {
-        items = menu(snapshot, prefs: prefs, now: now)
+        items = menu(snapshot, prefs: prefs, now: now, macNotifications: macNotifications)
     }
 
     static func gather() -> Snapshot {
@@ -249,8 +257,12 @@ final class Companion: ObservableObject {
             Preferences.save(prefs)
             redraw()
             if prefs.notifications {
-                tell("Notifications are on. This is what they look like.")
+                tell("This is what they look like. Each one says what happened: which key, which host, what an agent asked for.",
+                     title: "Notifications are on")
             }
+            return
+        case .notificationSettings:
+            Notifier.openSettings()
             return
         case .toggleTerminal:
             prefs.terminal.toggle()
@@ -773,9 +785,10 @@ final class Companion: ObservableObject {
         return alert.runModal()
     }
 
-    /// A notification, when the user has them on.
-    private func tell(_ body: String) {
+    /// A notification, when the user has them on. The title says what
+    /// happened; results of the user's own actions keep the app's name.
+    private func tell(_ body: String, title: String = "agent-vault") {
         guard prefs.notifications else { return }
-        Notifier.post(body)
+        Notifier.post(title: title, body: body)
     }
 }

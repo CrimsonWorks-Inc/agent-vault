@@ -6,6 +6,8 @@
 //! wraps the socket peer-credential calls; nothing else may opt out.
 #![deny(unsafe_code)]
 
+pub mod browser;
+pub mod browser_ws;
 pub mod companion;
 pub mod connectors;
 pub mod cred_proposals;
@@ -38,7 +40,8 @@ use av_core::errors::Exit;
 pub use state::{Shared, VaultRef};
 
 /// The service entry point: read `AV_VAULT_DIR`, `AV_RUN_DIR`, `AV_PORT`,
-/// `AV_ENROLLED_UID` and `AV_CLIENT_GROUP`, refuse to run as root, open (or
+/// `AV_BROWSER_PORT`, `AV_ENROLLED_UID` and `AV_CLIENT_GROUP`, refuse to run
+/// as root, open (or
 /// create, factor `none`) the vault in its recorded lock state, start the
 /// [`server::Daemon`] and run until SIGINT/SIGTERM. Ports the whole of
 /// `bin/agent-vault-daemon.js`.
@@ -74,6 +77,19 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
             }
         },
     };
+    // ioLite Browser's proxy: on by default at its fixed port, which is
+    // where the browser looks; `off` turns it off.
+    let browser_port: Option<u16> = match env("AV_BROWSER_PORT") {
+        None => Some(browser::DEFAULT_BROWSER_PORT),
+        Some(p) if p.trim().eq_ignore_ascii_case("off") => None,
+        Some(p) => match p.trim().parse() {
+            Ok(n) => Some(n),
+            Err(_) => {
+                eprintln!("agent-vault-daemon: AV_BROWSER_PORT is not a port (or off): {p}");
+                return Exit::Usage;
+            }
+        },
+    };
     let enrolled = env("AV_ENROLLED_UID").and_then(|u| u.parse().ok());
     let group = env("AV_CLIENT_GROUP");
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -89,7 +105,7 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
     rt.block_on(run(
         PathBuf::from(vault_dir),
         PathBuf::from(run_dir),
-        port,
+        (port, browser_port),
         enrolled,
         group,
         passphrase,
@@ -99,7 +115,7 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
 async fn run(
     vault_dir: PathBuf,
     run_dir: PathBuf,
-    port: u16,
+    (port, browser_port): (u16, Option<u16>),
     enrolled: Option<u32>,
     group: Option<String>,
     passphrase: Option<av_core::secret::SecretString>,
@@ -159,6 +175,7 @@ async fn run(
             socket_path: Some(socket.clone()),
             socket_group: group,
             enrolled_uid: enrolled,
+            browser_port,
             ..Default::default()
         },
     ) {
