@@ -152,6 +152,16 @@ public struct AgentLink: Equatable {
     }
 }
 
+/// What macOS does with the companion's notifications, which only System
+/// Settings can change.
+public enum MacNotifications: Equatable {
+    case shown
+    /// Turned off for the companion: nothing appears.
+    case blocked
+    /// Previews off: a banner reads only "Notification".
+    case textHidden
+}
+
 /// The user's choices, kept between launches.
 public struct Prefs: Equatable {
     public var notifications = true
@@ -255,6 +265,8 @@ public indirect enum Action: Equatable, Hashable {
     case exportInTerminal
     case restoreInTerminal
     case toggleNotifications
+    /// The companion's page in System Settings → Notifications.
+    case notificationSettings
     case toggleAutostart
     case toggleTerminal
     case refresh
@@ -897,7 +909,7 @@ public func badge(_ snap: Snapshot, now: Date) -> Badge? {
     }
 }
 
-public func menu(_ snap: Snapshot, prefs: Prefs, now: Date) -> [Item] {
+public func menu(_ snap: Snapshot, prefs: Prefs, now: Date, macNotifications: MacNotifications = .shown) -> [Item] {
     var items: [Item] = []
     switch snap.reach {
     case .loading:
@@ -918,7 +930,7 @@ public func menu(_ snap: Snapshot, prefs: Prefs, now: Date) -> [Item] {
         upMenu(&items, snap, status, now)
     }
     items.append(.separator)
-    items.append(.submenu("Settings", settingsMenu(snap, prefs)))
+    items.append(.submenu("Settings", settingsMenu(snap, prefs, macNotifications)))
     items.append(.action(.refresh, "Refresh"))
     items.append(.action(.quit, "Quit companion"))
     return markTerminal(items, terminal: prefs.terminal)
@@ -946,9 +958,23 @@ func markTerminal(_ items: [Item], terminal: Bool) -> [Item] {
     }
 }
 
-func settingsMenu(_ snap: Snapshot, _ prefs: Prefs) -> [Item] {
-    var items: [Item] = [
-        .check(.toggleNotifications, "Show notifications", prefs.notifications),
+/// What to say under "Show notifications" when macOS overrides it. Only
+/// while the user wants them: with them off, macOS's setting is moot.
+public func macNotificationsHint(_ state: MacNotifications, _ prefs: Prefs) -> String? {
+    guard prefs.notifications else { return nil }
+    switch state {
+    case .shown: return nil
+    case .blocked: return "macOS blocks them. Allow them in Notification settings…"
+    case .textHidden: return "macOS hides what they say. Turn on previews in Notification settings…"
+    }
+}
+
+func settingsMenu(_ snap: Snapshot, _ prefs: Prefs, _ macNotifications: MacNotifications = .shown) -> [Item] {
+    var items: [Item] = [.check(.toggleNotifications, "Show notifications", prefs.notifications)]
+    if let hint = macNotificationsHint(macNotifications, prefs) {
+        items.append(.action(.notificationSettings, hint))
+    }
+    items += [
         .check(.toggleAutostart, "Start at login", prefs.autostart),
         .check(.toggleTerminal, "Approve in Terminal with my passphrase", prefs.terminal),
     ]

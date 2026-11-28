@@ -9,8 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         companion.onNotice = { [weak self] notice in
-            if case .waiting(let n) = notice {
-                self?.island.peek(n == 1 ? "Agent waiting" : "\(n) waiting")
+            if let word = notice.peek {
+                self?.island.peek(word)
             }
         }
         companion.beforeDialog = { [weak self] in self?.island.collapse(force: true) }
