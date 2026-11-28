@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.7.0
+
+- **A browser proxy for ioLite Browser.** The daemon now runs a second
+  loopback listener, on `127.0.0.1:7413`, for ioLite Browser, a Chromium
+  build that browses only through the vault. A login works the way an API
+  key already does: the agent types a placeholder into the password field,
+  and the vault puts the real password in on the way to that one site. The
+  cookies and login tokens the site sets stay in the vault too. The browser
+  holds `avc1.…` stand-ins, which work only through the proxy and only for
+  their own host, and which stop working when the session ends or on
+  `panic`. The design, and what it does not defend against, is in
+  [`docs/iolite-browser.md`](docs/iolite-browser.md).
+- **Only sites you hold credentials for are decrypted.** The proxy
+  terminates TLS only for hosts a stored credential may reach. Their
+  certificates come from a CA the vault makes on first use and keeps, its
+  key sealed under the device key. Every other host is tunneled untouched,
+  and plain HTTP is refused. While the vault is locked, pages still load,
+  and anything carrying a placeholder or a stand-in is refused with
+  `AV_LOCKED`.
+- **Single-page apps and WebSockets.** A JSON login's `accessToken`,
+  `refreshToken` or `idToken` is held like a cookie. On a guarded host, a
+  Feathers socket.io call that carries a placeholder is checked as the REST
+  call it stands for. A placeholder anywhere else on a socket is refused.
+- **The port.** The proxy is on by default. `AV_BROWSER_PORT` in the
+  daemon's environment sets another port, and `AV_BROWSER_PORT=off` turns it
+  off. If the port is taken, the daemon starts without the proxy.
+- **Limits.** The cookie jar lives in the daemon's memory, so a restart
+  logs the browser out. Guarded hosts get HTTP/1.1 only.
+- **Companion notifications say what happened.** A notification's title
+  names the event, and its body gives what the vault recorded about it:
+  - for a session request, the keys, methods, paths and how long;
+  - for a proposed key, its name and every host it would be sent to;
+  - for a held change, what would be sent.
+
+  Several at once get a line each. A notification never shows the agent's
+  stated reason. Settings says when macOS blocks the companion's
+  notifications or hides what they say, with a line that opens
+  Notification settings.
+
 ## 0.6.0
 
 - **Agents propose credentials; you bring the key.** A new MCP tool,

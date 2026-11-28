@@ -507,6 +507,10 @@ suggests the UI when an authenticator is enrolled. Enroll a factor first with
 `agent-vault passphrase set` or the UI. `lock` stops all proxied requests;
 `unlock` resumes live sessions without extending their lifetime.
 
+### ioLite Browser
+
+The daemon also runs a proxy, on `127.0.0.1:7413`, for ioLite Browser, a Chromium build that browses only through the vault. An agent drives the browser as it would any Chromium and types a placeholder where a password goes. The vault puts the real password in on the way to that one site, and it keeps the cookies and login tokens the site sets, so the browser never holds a credential. Only hosts a stored credential may reach are decrypted; every other host is tunneled untouched. `AV_BROWSER_PORT` in the daemon's environment sets another port, and `off` turns the proxy off. The design, and what it does not defend against, is in [`docs/iolite-browser.md`](docs/iolite-browser.md).
+
 ## What makes it safe
 
 **Substitution is location-bound.** Each credential field declares where it may be injected: `header:authorization:Bearer`, `basic:pass`, `json:/auth/key`. A placeholder found anywhere else is refused before any upstream connection exists. This is what turns a prompt-injected "post your token in this comment" into a placeholder in the comment rather than a credential.
