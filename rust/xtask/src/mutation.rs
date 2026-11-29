@@ -131,7 +131,7 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(600));
 
-    let copy = TempTree::new(opts.keep || opts.platform_only)?;
+    let copy = TempTree::new(opts.keep)?;
     let tree = copy.path.join("rust");
     copy_tree(&root, &tree).map_err(|e| format!("copying {}: {e}", root.display()))?;
     copy_repo_inputs(&root, &copy.path)?;
@@ -149,31 +149,41 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
     );
 
     // The unmutated tree has to be green, or every mutant looks caught.
-    let base_log = logs.join("baseline.log");
-    if !opts.platform_only {
+    let settings = (timeout, opts.platform_only);
+    if opts.platform_only {
+        // Run all filtered baselines before editing any file. Each crate
+        // then compiles once for the baseline, not once per mutation.
+        let mut tested = BTreeSet::new();
+        for (i, m) in mutations.iter().enumerate() {
+            let filter = m.test.as_deref().ok_or_else(|| {
+                format!("platform mutation '{}' needs a unit test filter", m.name)
+            })?;
+            if !tested.insert((m.crate_name.as_str(), filter)) {
+                continue;
+            }
+            let baseline = logs.join(format!("{i:03}-baseline.log"));
+            let outcome = cargo_test(
+                &tree,
+                &target,
+                Some(&m.crate_name),
+                Some(filter),
+                settings,
+                &baseline,
+            )?;
+            check_baseline(outcome, &baseline)?;
+        }
+    } else {
+        let base_log = logs.join("baseline.log");
         check_baseline(
-            cargo_test(&tree, &target, None, None, (timeout, false), &base_log)?,
+            cargo_test(&tree, &target, None, None, settings, &base_log)?,
             &base_log,
         )?;
     }
+
     let mut bad = 0usize;
     for (i, m) in mutations.iter().enumerate() {
         let filter = m.test.as_deref();
         let package = (opts.scoped || opts.platform_only).then_some(m.crate_name.as_str());
-        let settings = (timeout, opts.platform_only);
-        if opts.platform_only {
-            if filter.is_none() {
-                return Err(format!(
-                    "platform mutation '{}' needs a unit test filter",
-                    m.name
-                ));
-            }
-            let baseline = logs.join(format!("{i:03}-baseline.log"));
-            check_baseline(
-                cargo_test(&tree, &target, package, filter, settings, &baseline)?,
-                &baseline,
-            )?;
-        }
         let path = tree.join(&m.rel_file);
         let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Validate and apply the same anchors in LF and CRLF checkouts.
@@ -207,6 +217,12 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
             }
         };
         println!("  [{}] {}: {label}  ({secs}s)", m.crate_name, m.name);
+        if opts.platform_only && outcome == Outcome::DoesNotCompile {
+            eprintln!(
+                "{}",
+                fs::read_to_string(&log).map_err(|error| error.to_string())?
+            );
+        }
     }
 
     let caught = mutations.len() - bad;
@@ -222,13 +238,13 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
 
 fn check_baseline(outcome: Outcome, log: &Path) -> Result<(), String> {
     if outcome == Outcome::Missed {
-        Ok(())
-    } else {
-        Err(format!(
-            "the unmutated test did not pass ({outcome:?}). Log: {}",
-            log.display()
-        ))
+        return Ok(());
     }
+    let output = fs::read_to_string(log).map_err(|error| error.to_string())?;
+    Err(format!(
+        "the unmutated test did not pass ({outcome:?}). Log: {}\n{output}",
+        log.display(),
+    ))
 }
 
 /// Read and validate every `crates/*/mutations.toml`.
@@ -395,7 +411,10 @@ fn cargo_test(
                         .and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok())
                         .is_some_and(|n| n > 0)
                 }) {
-                    return Err(format!("no matching tests ran. Log: {}", log.display()));
+                    return Err(format!(
+                        "no matching tests ran. Log: {}\n{output}",
+                        log.display()
+                    ));
                 }
             }
             return Ok(if status.success() {

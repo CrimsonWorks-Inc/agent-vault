@@ -80,6 +80,13 @@ counts as caught. It exits non-zero if any mutation survives or an entry's
 `from` text no longer appears exactly once. `--only <name>` runs one entry;
 `--keep` keeps the copy and the logs.
 
+Use `target = "unix"` or `target = "windows"` for checks that only apply to
+that platform family. The runner skips entries for the other family.
+Windows CI runs `cargo xtask mutation --platform-only`. This mode selects
+only entries explicitly tagged for the host, requires each test filter to
+run and pass in the unmutated crate, and requires a test failure from each
+mutant. A timeout fails the check.
+
 ## Using the Rust build
 
 ```sh
