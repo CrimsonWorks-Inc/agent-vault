@@ -1,0 +1,150 @@
+# ioLite Browser: built from CrimsonWorks-Inc/iolite_browser, with ioLite
+# Guardian from CrimsonWorks-Inc/iolite_chrome_extension (both private), at
+# the commits packaging/browser/sources.json pins, into the .dmg a release
+# carries as iolite-browser-<version>.dmg. `agent-vault browser install`
+# installs it, checked; the Homebrew cask points at it.
+#
+# The release workflow calls this. A pull request that changes it or the pins
+# runs it too, to show the build still works: then the .dmg is kept a few days
+# as a workflow artifact, with no build provenance.
+#
+# Needs IOLITE_REPOS_TOKEN, a token that can read both repositories (for
+# example a fine-grained token with Contents: read on just those two). Without
+# it this builds nothing, and a release goes out without the browser.
+name: browser
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'The agent-vault ref to build from (the release tag)'
+        type: string
+        required: true
+    secrets:
+      IOLITE_REPOS_TOKEN:
+        required: false
+  pull_request:
+    paths:
+      - '.github/workflows/browser.yml'
+      - 'packaging/browser/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Apple Silicon: the browser is the Mac_Arm Chromium snapshot.
+    runs-on: macos-15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      HAS_TOKEN: ${{ secrets.IOLITE_REPOS_TOKEN != '' }}
+      # A release's build gets provenance; a pull request's is only a check.
+      RELEASE: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - name: No token
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::IOLITE_REPOS_TOKEN is not set, so ioLite Browser is not built."
+
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          path: agent-vault
+
+      - name: Version and pinned sources
+        if: env.HAS_TOKEN == 'true'
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^version' agent-vault/rust/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dmg=iolite-browser-$version.dmg" >> "$GITHUB_OUTPUT"
+          sources=agent-vault/packaging/browser/sources.json
+          for part in browser guardian; do
+            repo="$(jq -r ".$part.repo" "$sources")"
+            ref="$(jq -r ".$part.ref" "$sources")"
+            # A full commit, so a release builds exactly what was reviewed.
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "$part ref is not a full commit: $ref" >&2; exit 1; }
+            echo "${part}_repo=$repo" >> "$GITHUB_OUTPUT"
+            echo "${part}_ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "$part: $repo @ $ref"
+          done
+
+      # Side by side, as build.sh expects them: ../iolite_chrome_extension.
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: ${{ steps.pins.outputs.browser_repo }}
+          ref: ${{ steps.pins.outputs.browser_ref }}
+          token: ${{ secrets.IOLITE_REPOS_TOKEN }}
+          path: iolite/browser
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: ${{ steps.pins.outputs.guardian_repo }}
+          ref: ${{ steps.pins.outputs.guardian_ref }}
+          token: ${{ secrets.IOLITE_REPOS_TOKEN }}
+          path: iolite/iolite_chrome_extension
+          persist-credentials: false
+
+      # build.sh reads Chromium's zstd-compressed resources with Python 3.14,
+      # and builds Guardian with node.
+      - uses: actions/setup-python@v5
+        if: env.HAS_TOKEN == 'true'
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          node-version: '22'
+
+      - name: Build
+        if: env.HAS_TOKEN == 'true'
+        working-directory: iolite/browser
+        env:
+          IOLITE_RELEASE: ${{ steps.pins.outputs.version }}
+          INSTALL_DIR: ${{ runner.temp }}/stage
+        run: ./build.sh
+
+      - name: Check the app
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/stage/ioLite Browser.app"
+          plist="$app/Contents/Info.plist"
+          [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = com.iolitelabs.agentvault.browser ]
+          [ "$(plutil -extract AgentVaultRelease raw -o - "$plist")" = "${{ steps.pins.outputs.version }}" ]
+          codesign --verify --deep --strict "$app"
+          file "$app/Contents/MacOS/ioLite Engine" | grep -q arm64
+          echo "ioLite Browser $(plutil -extract CFBundleShortVersionString raw -o - "$plist"), release ${{ steps.pins.outputs.version }}"
+
+      - name: The .dmg
+        if: env.HAS_TOKEN == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ln -s /Applications "$RUNNER_TEMP/stage/Applications"
+          mkdir -p dist
+          hdiutil create -quiet -volname "ioLite Browser" -srcfolder "$RUNNER_TEMP/stage" \
+            -ov -format UDZO "dist/${{ steps.pins.outputs.dmg }}"
+          ls -l dist
+
+      - name: Build provenance
+        if: env.HAS_TOKEN == 'true' && env.RELEASE == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ steps.pins.outputs.dmg }}
+
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          name: ${{ steps.pins.outputs.dmg }}
+          path: dist/${{ steps.pins.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: ${{ env.RELEASE == 'true' && 90 || 3 }}

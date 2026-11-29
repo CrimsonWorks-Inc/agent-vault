@@ -107,6 +107,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "open",
         ],
     ),
+    ("browser", &["install", "upgrade", "open"]),
 ];
 
 const COMMANDS: &[&str] = &[
@@ -149,7 +150,10 @@ fn bool_flags(path: &[&str]) -> &'static [&'static str] {
         ["upgrade"] => &["print-only"],
         ["daemon"] => &["passphrase"],
         ["unlock"] => &["companion"],
-        ["companion", "install"] | ["companion", "upgrade"] => &["no-open"],
+        ["companion", "install"]
+        | ["companion", "upgrade"]
+        | ["browser", "install"]
+        | ["browser", "upgrade"] => &["no-open"],
         ["cred", "rotate"] => &["revoke"],
         ["cred", "test"] => &["all"],
         ["cred", "pin"] => &["clear", "live"],
@@ -484,6 +488,7 @@ fn resolve(positionals: &[String]) -> Result<(Vec<&'static str>, Vec<String>), C
                     "tripwire" => vec!["tripwire", *sub],
                     "notify" => vec!["notify", *sub],
                     "companion" => vec!["companion", *sub],
+                    "browser" => vec!["browser", *sub],
                     _ => vec![*sub],
                 };
                 return Ok((path, positionals[2..].to_vec()));

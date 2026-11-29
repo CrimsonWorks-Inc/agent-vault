@@ -1,7 +1,7 @@
 # Release: push a tag like v0.3.0 and this builds agent-vault for macOS and
-# Linux, and the companion app for macOS, attaches the archives, the app's
-# .dmg and SHA256SUMS to a GitHub release, and records build provenance for
-# each of them.
+# Linux, the companion app for macOS, and ioLite Browser for Apple Silicon
+# (browser.yml), attaches the archives, the apps' .dmgs and SHA256SUMS to a
+# GitHub release, and records build provenance for each of them.
 #
 # Users verify an archive before they ever run it as root:
 #   shasum -a 256 -c SHA256SUMS --ignore-missing
@@ -12,8 +12,12 @@
 #     APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY ("Developer ID
 #     Application: ..."), APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD.
 #   Homebrew tap update: HOMEBREW_TAP_TOKEN (a token that can push to
-#     CrimsonWorks-Inc/homebrew-tap). It writes the agent-vault formula and
-#     the agent-vault-companion cask.
+#     CrimsonWorks-Inc/homebrew-tap). It writes the agent-vault formula, the
+#     agent-vault-companion cask and, when the release has the browser, the
+#     iolite-browser cask.
+#   ioLite Browser: IOLITE_REPOS_TOKEN (a token that can read
+#     CrimsonWorks-Inc/iolite_browser and iolite_chrome_extension). Without
+#     it the release has no browser.
 
 name: release
 
@@ -228,8 +232,19 @@ jobs:
           path: desktop/build/${{ steps.version.outputs.dmg }}
           if-no-files-found: error
 
+  browser:
+    uses: ./.github/workflows/browser.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      ref: ${{ inputs.tag || github.ref }}
+    secrets:
+      IOLITE_REPOS_TOKEN: ${{ secrets.IOLITE_REPOS_TOKEN }}
+
   release:
-    needs: [build, companion]
+    needs: [build, companion, browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -287,9 +302,15 @@ jobs:
           mkdir -p tap/Formula tap/Casks
           cp agent-vault.rb tap/Formula/agent-vault.rb
           cp agent-vault-companion.rb tap/Casks/agent-vault-companion.rb
+          files="Formula/agent-vault.rb Casks/agent-vault-companion.rb"
+          # The browser's cask, when this release carries the browser.
+          if grep -q " iolite-browser-$VERSION.dmg\$" sums/SHA256SUMS; then
+            python3 packaging/homebrew/render_browser_cask.py "$VERSION" sums/SHA256SUMS > tap/Casks/iolite-browser.rb
+            files="$files Casks/iolite-browser.rb"
+          fi
           cd tap
           git config user.name "agent-vault release"
           git config user.email "noreply@github.com"
-          git add Formula/agent-vault.rb Casks/agent-vault-companion.rb
+          git add $files
           git commit -m "agent-vault $VERSION"
           git push

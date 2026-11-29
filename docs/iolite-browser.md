@@ -12,6 +12,22 @@ Where the code lives:
 - **The ioLite Browser repo (`iolite/browser`):** the app: the Chromium build, its rebranding, the launcher, and the new tab page.
 - **Where they meet:** the proxy's loopback port and `GET /iolite.json` (item 1 below).
 
+## Installing
+
+The browser ships with agent-vault's releases, for Apple Silicon Macs:
+
+```
+agent-vault browser install    # this release's browser, checked, then opened
+agent-vault browser upgrade    # after upgrading the CLI; quit the browser first
+agent-vault browser open
+```
+
+- **Where it is built.** The release workflow's `browser` job (`.github/workflows/browser.yml`) builds it from `iolite_browser` and ioLite Guardian at the commits `packaging/browser/sources.json` pins. The release carries it as `iolite-browser-<version>.dmg`, listed in `SHA256SUMS`, with build provenance.
+- **How the CLI checks it.** As for the companion: the checksum; the build provenance, when `gh` is installed; and the app's bundle id, its signature, and the release it says it belongs to. The browser's own version is Chromium's, so the release is a key of its own, `AgentVaultRelease`.
+- **Why it opens without notarization.** curl puts no quarantine mark on what it downloads, so macOS opens the checked copy without asking.
+- **The Homebrew cask** (`crimsonworks-inc/tap/iolite-browser`) installs the same `.dmg`. Homebrew marks it as downloaded, so macOS won't open that copy until the browser is notarized. Its caveats point at `agent-vault browser install`.
+- **Upgrades never quit the browser.** It holds your tabs, so an upgrade asks you to quit it first.
+
 ## Why
 
 An agent that drives a browser can read everything the browser holds. Over the DevTools protocol it reads the DOM, every form field, local storage and every cookie, HttpOnly ones included (`Network.getAllCookies`). So a password it types is a password it has. The session cookie a site sets after login is worth even more than the password: it skips MFA, and it keeps working after the password changes.
