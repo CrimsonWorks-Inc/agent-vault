@@ -119,8 +119,27 @@ $members = Get-LocalGroupMember -SID 'S-1-5-32-545'
 if ($account.SID -notin $members.SID) {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
 }
-$credential = [pscredential]::new($user, $securePassword)
 $powershell = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
+function Invoke-ScheduledProbe {
+    param([string]$Name, $Principal, [string]$Script)
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -EncodedCommand $encoded"
+    Register-ScheduledTask -TaskName $Name -Action $action -Principal $Principal | Out-Null
+    try {
+        $before = (Get-ScheduledTaskInfo -TaskName $Name).LastRunTime
+        Start-ScheduledTask -TaskName $Name
+        for ($i = 0; $i -lt 150; $i++) {
+            Start-Sleep -Milliseconds 200
+            $info = Get-ScheduledTaskInfo -TaskName $Name
+            if ($info.LastRunTime -gt $before -and (Get-ScheduledTask -TaskName $Name).State -eq 'Ready') {
+                if ($info.LastTaskResult -ne 0) { throw "$Name failed ($($info.LastTaskResult))" }
+                return
+            }
+        }
+        throw "$Name did not finish"
+    } finally { Unregister-ScheduledTask -TaskName $Name -Confirm:$false }
+}
+
 try {
     $null = Invoke-Vault @('system-setup','install','--user',$user,'--dry-run')
     & $cli system-setup install --user $user
@@ -158,9 +177,8 @@ try {
     exit 2
 }
 '@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
-    $check = Start-Process $powershell -Credential $credential -LoadUserProfile -WorkingDirectory $env:SystemRoot -ArgumentList '-NoProfile','-EncodedCommand',$encoded -Wait -PassThru
-    if ($check.ExitCode -ne 0) { throw "Enrolled standard-user control or vault denial failed ($($check.ExitCode))" }
+    $standardUser = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+    Invoke-ScheduledProbe 'agent-vault-smoke-standard-user' $standardUser $probe
 
     # Read the vault DACL as SYSTEM without taking ownership or rewriting it.
     $aclProbe = @'
@@ -173,20 +191,8 @@ if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2) { exit 1 }
 if (@($rules | Where-Object { $_.IdentityReference.Value -notin @('S-1-5-18', $sid) -or $_.AccessControlType -ne 'Allow' }).Count) { exit 2 }
 exit 0
 '@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($aclProbe))
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -EncodedCommand $encoded"
-    $taskName = 'agent-vault-smoke-acl'
-    Register-ScheduledTask -TaskName $taskName -Action $action -User 'SYSTEM' -RunLevel Highest | Out-Null
-    try {
-        $before = (Get-ScheduledTaskInfo -TaskName $taskName).LastRunTime
-        Start-ScheduledTask -TaskName $taskName
-        for ($i = 0; $i -lt 50; $i++) {
-            Start-Sleep -Milliseconds 200
-            $info = Get-ScheduledTaskInfo -TaskName $taskName
-            if ($info.LastRunTime -gt $before -and (Get-ScheduledTask -TaskName $taskName).State -eq 'Ready') { break }
-        }
-        if ($info.LastRunTime -eq $before -or $info.LastTaskResult -ne 0) { throw "Service vault DACL verification failed ($($info.LastTaskResult))" }
-    } finally { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
+    $system = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Invoke-ScheduledProbe 'agent-vault-smoke-acl' $system $aclProbe
     Write-Host 'SCM service, enrolled standard-user control and vault DACL passed'
 } finally {
     & "$stage/bin/agent-vault.exe" system-setup uninstall
