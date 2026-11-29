@@ -5,8 +5,10 @@
 # installs it, checked; the Homebrew cask points at it.
 #
 # The release workflow calls this. A pull request that changes it or the pins
-# runs it too, to show the build still works: then the .dmg is kept a few days
-# as a workflow artifact, with no build provenance.
+# runs it too, to show the build still works, and so can anyone, on any branch,
+# with "Run workflow" (`gh workflow run browser.yml --ref <branch>`). Those are
+# dry builds: the .dmg is kept a few days as a workflow artifact, with no build
+# provenance.
 #
 # Needs IOLITE_REPOS_TOKEN, a token that can read both repositories (for
 # example a fine-grained token with Contents: read on just those two). Without
@@ -27,6 +29,7 @@ on:
     paths:
       - '.github/workflows/browser.yml'
       - 'packaging/browser/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -41,8 +44,9 @@ jobs:
       attestations: write
     env:
       HAS_TOKEN: ${{ secrets.IOLITE_REPOS_TOKEN != '' }}
-      # A release's build gets provenance; a pull request's is only a check.
-      RELEASE: ${{ github.event_name != 'pull_request' }}
+      # A release's build (the release workflow passes its tag) gets
+      # provenance; a pull request's or a "Run workflow" is only a check.
+      RELEASE: ${{ inputs.ref != '' }}
     steps:
       - name: No token
         if: env.HAS_TOKEN != 'true'
