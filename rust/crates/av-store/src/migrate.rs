@@ -684,9 +684,12 @@ pub fn migrate(
         if !target_key.exists() {
             audit::write_file_0600_atomic(&target_key, legacy.device_key.expose(), true)?;
         }
-        std::fs::File::open(&temp_path)
-            .and_then(|f| f.sync_all())
-            .map_err(Error::from)?;
+        #[cfg(unix)]
+        let temp = std::fs::File::open(&temp_path);
+        // FlushFileBuffers requires a handle opened for writing.
+        #[cfg(windows)]
+        let temp = std::fs::OpenOptions::new().write(true).open(&temp_path);
+        temp.and_then(|f| f.sync_all()).map_err(Error::from)?;
         let final_path = to.join(VAULT_DB_FILE);
         #[cfg(test)]
         if test_hook::STOP_BEFORE_RENAME.with(std::cell::Cell::get) {

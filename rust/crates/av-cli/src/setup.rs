@@ -2175,11 +2175,20 @@ fn win_require_elevated(ctx: &Ctx) -> Result<(), Die> {
     if ctx.dry || is_root() {
         return Ok(());
     }
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-vault-setup.exe"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-vault.exe"));
+    let entry = if exe
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("agent-vault-setup"))
+    {
+        ""
+    } else {
+        " system-setup"
+    };
     Err(Die::new(
         "this must run in an elevated shell.",
         format!(
-            "open an elevated PowerShell and run: & '{}' system-setup {}",
+            "open an elevated PowerShell and run: & '{}'{entry} {}",
             exe.display().to_string().replace('\'', "''"),
             ctx.args
                 .iter()

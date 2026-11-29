@@ -58,24 +58,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked ${{ runner.os == 'Windows' && '--no-fail-fast' || '' }}
 
       - name: Conformance (black-box, against the built binaries)
         if: runner.os != 'Windows'
         working-directory: .
         run: AV_IMPL=rust AV_REQUIRE_IMPL=1 npm run conformance
-
-      - name: Windows archive and smoke test
-        if: runner.os == 'Windows' && !cancelled()
-        working-directory: .
-        shell: pwsh
-        run: |
-          $target = 'x86_64-pc-windows-msvc'
-          cargo build --manifest-path rust/Cargo.toml --locked --target $target -p av-cli -p av-daemon
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = (Select-String -Path rust/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          ./packaging/windows-archive.ps1 -Version $version -Profile debug
-          ./packaging/windows-smoke.ps1 -Archive "dist/agent-vault-$version-$target.zip"
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
@@ -84,3 +72,28 @@ jobs:
 
       - name: Dependencies (cargo deny)
         run: cargo deny check
+
+
+  windows-smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: windows-release
+
+      - name: Build the Windows release binaries
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p av-cli -p av-daemon
+
+      - name: Build and test the Windows archive
+        working-directory: .
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          ./packaging/windows-archive.ps1 -Version $version
+          ./packaging/windows-smoke.ps1 -Archive "dist/agent-vault-$version-x86_64-pc-windows-msvc.zip"
