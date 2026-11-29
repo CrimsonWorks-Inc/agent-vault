@@ -2308,8 +2308,9 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
             bin_dir.display()
         ));
         say(&format!(
-            "would register, configure automatic start and failure restarts, and start agent-vault as NT SERVICE\\agent-vault: {binpath}"
+            "would register and start the service under NT SERVICE\\agent-vault: {binpath}"
         ));
+        say("would configure automatic startup and failure restart delays");
         say(&format!(
             "would secure {} and create {} accessible only to the service and SYSTEM",
             data_root.display(),

@@ -578,7 +578,7 @@ impl Context {
                 e.to_string()
             },
             exit: Exit::DaemonUnreachable,
-            next: Some("Run Get-Service agent-vault in PowerShell and check for an unexpected process holding the control pipe.".into()),
+            next: Some("In PowerShell, run Get-Service agent-vault. Check whether another process holds the control pipe.".into()),
             problem: None,
             skew: false,
         })?;
