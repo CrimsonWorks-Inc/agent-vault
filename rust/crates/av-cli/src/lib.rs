@@ -17,10 +17,10 @@
 pub mod argv;
 pub mod cli;
 pub mod commands;
-pub mod companion_app;
 pub mod control_commands;
 pub mod files;
 pub(crate) mod http_client;
+pub mod mac_apps;
 pub mod mcp_install;
 pub mod policy_input;
 pub mod prompt;
@@ -169,7 +169,7 @@ pub(crate) fn load_client_state() -> Value {
 /// Every command as a human types it. Ports `COMMAND_NAMES` in
 /// `src/cli/index.js` (`Object.keys(COMMANDS)` in definition order, with the
 /// `controlCommands` keys merged after), plus `migrate`, new in the port.
-pub const COMMAND_NAMES: [&str; 77] = [
+pub const COMMAND_NAMES: [&str; 80] = [
     "setup",
     "daemon",
     "upgrade",
@@ -209,6 +209,9 @@ pub const COMMAND_NAMES: [&str; 77] = [
     "companion install",
     "companion upgrade",
     "companion open",
+    "browser install",
+    "browser upgrade",
+    "browser open",
     "lock",
     "unlock",
     "profiles",
@@ -1019,9 +1022,22 @@ async fn dispatch(ctx: &Context, command: cli::Command) -> Outcome {
             cli::CompanionCommand::EnableUnlock => {
                 control_commands::companion_enable_unlock(ctx).await
             }
-            cli::CompanionCommand::Install(a) => companion_app::install(ctx, false, a.no_open),
-            cli::CompanionCommand::Upgrade(a) => companion_app::install(ctx, true, a.no_open),
-            cli::CompanionCommand::Open => companion_app::open(ctx),
+            cli::CompanionCommand::Install(a) => {
+                mac_apps::install(ctx, &mac_apps::COMPANION, false, a.no_open)
+            }
+            cli::CompanionCommand::Upgrade(a) => {
+                mac_apps::install(ctx, &mac_apps::COMPANION, true, a.no_open)
+            }
+            cli::CompanionCommand::Open => mac_apps::open(ctx, &mac_apps::COMPANION),
+        },
+        Command::Browser { command } => match command {
+            cli::BrowserCommand::Install(a) => {
+                mac_apps::install(ctx, &mac_apps::BROWSER, false, a.no_open)
+            }
+            cli::BrowserCommand::Upgrade(a) => {
+                mac_apps::install(ctx, &mac_apps::BROWSER, true, a.no_open)
+            }
+            cli::BrowserCommand::Open => mac_apps::open(ctx, &mac_apps::BROWSER),
         },
         Command::Passphrase { command } => match command {
             cli::PassphraseCommand::Set => commands::passphrase_set(ctx).await,
@@ -1257,6 +1273,9 @@ fn help_text(ctx: &Context) -> String {
   companion install | companion upgrade [--no-open]
                                        the macOS companion app, for this version
   companion open                       open the installed app
+  browser install | browser upgrade [--no-open]
+                                       ioLite Browser (Apple Silicon), for this version
+  browser open                         open the installed browser
   companion status | companion remove  Touch ID in the companion app
   companion enroll <key> [--label T]   (the companion runs this for you)
   companion enable-unlock              (this too)

@@ -259,6 +259,13 @@ pub enum Command {
         #[command(subcommand)]
         command: CompanionCommand,
     },
+    /// ioLite Browser, the macOS app from this CLI's release. New in the
+    /// port; no JS source.
+    Browser {
+        /// The `browser` subcommand.
+        #[command(subcommand)]
+        command: BrowserCommand,
+    },
     /// Make the lock cryptographic, or undo it. Ports the `passphrase:*`
     /// handlers in `src/cli/index.js`.
     Passphrase {
@@ -1088,7 +1095,20 @@ pub enum CompanionCommand {
     Open,
 }
 
-/// `companion install [--no-open]`, `companion upgrade [--no-open]`.
+/// `browser ...`: ioLite Browser, from this CLI's release.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BrowserCommand {
+    /// Install the browser from this CLI's release, checked, and open it.
+    Install(CompanionInstallArgs),
+    /// Replace an installed browser with this CLI's release (it must be
+    /// closed: an upgrade never quits it).
+    Upgrade(CompanionInstallArgs),
+    /// Open the installed browser.
+    Open,
+}
+
+/// `companion install [--no-open]`, `companion upgrade [--no-open]`, and the
+/// same for `browser`.
 #[derive(Debug, Clone, Args)]
 pub struct CompanionInstallArgs {
     /// Leave the app closed afterwards (a running one is reopened anyway).

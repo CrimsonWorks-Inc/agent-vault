@@ -842,102 +842,118 @@ test = "tests::the_companion_modes_are_read_from_exact_tokens"
 
 [[mutation]]
 name = "companion install takes a .dmg whose checksum does not match"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '    if av_core::canon::sha256(bytes) != expected {'
 to = '    if av_core::canon::sha256(bytes) != expected && false {'
-test = "companion_app::tests::a_download_is_installed_only_if_its_checksum_is_listed_for_it"
+test = "mac_apps::tests::a_download_is_installed_only_if_its_checksum_is_listed_for_it"
 
 [[mutation]]
 name = "companion install reads another file's line in SHA256SUMS"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = "        if file.strip_prefix('*').unwrap_or(file) != name {"
 to = "        if !file.ends_with(name) {"
-test = "companion_app::tests::sha256sums_gives_the_digest_of_exactly_that_file"
+test = "mac_apps::tests::sha256sums_gives_the_digest_of_exactly_that_file"
 
 [[mutation]]
 name = "companion install takes a .dmg listed twice in SHA256SUMS"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '        if found.is_some() || !plain {'
 to = '        if !plain {'
-test = "companion_app::tests::sha256sums_gives_the_digest_of_exactly_that_file"
+test = "mac_apps::tests::sha256sums_gives_the_digest_of_exactly_that_file"
 
 [[mutation]]
 name = "companion install takes an app with another bundle id"
-file = "src/companion_app.rs"
-from = '    if info.id != BUNDLE_ID {'
+file = "src/mac_apps.rs"
+from = '    if info.id != p.bundle_id {'
 to = '    if info.id.is_empty() {'
-test = "companion_app::tests::only_the_companion_at_this_version_is_installed"
+test = "mac_apps::tests::only_the_companion_at_this_version_is_installed"
 
 [[mutation]]
 name = "companion install takes an app of another version"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '    if info.version != version {'
 to = '    if info.version.is_empty() {'
-test = "companion_app::tests::only_the_companion_at_this_version_is_installed"
+test = "mac_apps::tests::only_the_companion_at_this_version_is_installed"
 
 [[mutation]]
 name = "companion upgrade replaces a newer app with an older one"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '        (Some(a), Some(b)) => a > b,'
 to = '        (Some(_), Some(_)) => false,'
-test = "companion_app::tests::upgrade_never_goes_back_a_version"
+test = "mac_apps::tests::upgrade_never_goes_back_a_version"
 
 [[mutation]]
 name = "a failed companion swap loses the installed app"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '        let _ = fs::rename(&old, dest);'
 to = ''
-test = "companion_app::tests::a_failed_swap_puts_the_installed_copy_back"
+test = "mac_apps::tests::a_failed_swap_puts_the_installed_copy_back"
 
 [[mutation]]
 name = "companion install quits a companion running from another path"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '        if r"\.^$|?*+()[]{}".contains(c) {'
 to = '        if false {'
-test = "companion_app::tests::only_the_copy_being_replaced_is_quit"
+test = "mac_apps::tests::only_the_copy_being_replaced_is_quit"
 
 [[mutation]]
 name = "companion install skips the checksum"
-file = "src/companion_app.rs"
-from = '    check_download(&read_capped(dmg, MAX_DMG)?, sums_text, &name)?;'
-to = '    let _ = (read_capped(dmg, MAX_DMG)?, sums_text);'
-test = "companion_app::tests::a_dmg_is_installed_only_once_every_check_passes"
+file = "src/mac_apps.rs"
+from = '    check_download(&read_capped(dmg, p.max_dmg)?, sums_text, &name)?;'
+to = '    let _ = (read_capped(dmg, p.max_dmg)?, sums_text);'
+test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
 
 [[mutation]]
 name = "companion install ignores a failed provenance check"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '    if built_here == Some(false) {'
 to = '    if built_here == Some(false) && false {'
-test = "companion_app::tests::a_dmg_is_installed_only_once_every_check_passes"
+test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
 
 [[mutation]]
 name = "companion install skips the app's id and version"
-file = "src/companion_app.rs"
-from = '    check_app(&info, VERSION)?;'
+file = "src/mac_apps.rs"
+from = '    check_app(p, &info, VERSION)?;'
 to = '    let _ = &info;'
-test = "companion_app::tests::a_dmg_is_installed_only_once_every_check_passes"
+test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
 
 [[mutation]]
 name = "companion install skips the app's code signature"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '''    if !run_quiet(
         "/usr/bin/codesign",'''
 to = '''    if false && !run_quiet(
         "/usr/bin/codesign",'''
-test = "companion_app::tests::a_dmg_is_installed_only_once_every_check_passes"
+test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
 
 [[mutation]]
 name = "companion install keeps a copy macOS will not open"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '        Some(v) if v == ours && !marked => Plan::Keep,'
 to = '        Some(v) if v == ours => Plan::Keep,'
-test = "companion_app::tests::a_copy_macos_would_block_is_replaced_but_never_with_an_older_one"
+test = "mac_apps::tests::a_copy_macos_would_block_is_replaced_but_never_with_an_older_one"
+
+[[mutation]]
+name = "browser upgrade quits an open browser"
+file = "src/mac_apps.rs"
+from = '''        if !p.quit_to_replace {
+            return Err(quit_it_first(p, dest));
+        }'''
+to = ''
+test = "mac_apps::tests::an_open_browser_is_not_replaced"
+
+[[mutation]]
+name = "browser install reads Chromium's version as the release"
+file = "src/mac_apps.rs"
+from = '        version: key(p.release_key)?,'
+to = '        version: key("CFBundleShortVersionString")?,'
+test = "mac_apps::tests::a_browser_dmg_is_installed_only_once_every_check_passes"
 
 [[mutation]]
 name = "companion install does not see the quarantine mark"
-file = "src/companion_app.rs"
+file = "src/mac_apps.rs"
 from = '''            "-p".as_ref(),
             "com.apple.quarantine".as_ref(),'''
 to = '''            "-p".as_ref(),
             "com.apple.quarantine-not".as_ref(),'''
-test = "companion_app::tests::the_quarantine_mark_is_seen"
+test = "mac_apps::tests::the_quarantine_mark_is_seen"

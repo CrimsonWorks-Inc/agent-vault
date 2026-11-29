@@ -1,0 +1,10 @@
+{
+  "browser": {
+    "repo": "CrimsonWorks-Inc/iolite_browser",
+    "ref": "908e9461f5c6e5be4e29fbde5b071d243b836c5e"
+  },
+  "guardian": {
+    "repo": "CrimsonWorks-Inc/iolite_chrome_extension",
+    "ref": "520da00414774f813d6391540f625658885349bf"
+  }
+}

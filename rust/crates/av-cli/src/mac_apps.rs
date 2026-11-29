@@ -1,19 +1,26 @@
-//! `companion install | upgrade | open`: the macOS companion app, from the
-//! release this CLI belongs to. New in the port; no JS source.
+//! `companion install | upgrade | open` and `browser install | upgrade |
+//! open`: the macOS apps from the release this CLI belongs to, the companion
+//! and ioLite Browser. New in the port; no JS source.
 //!
-//! The app comes from this CLI's own GitHub release (the same version, so
-//! the app and the CLI it runs agree), fetched with the system's curl,
+//! An app comes from this CLI's own GitHub release (the same version, so the
+//! app and the CLI it runs with agree), fetched with the system's curl,
 //! checked against the release's `SHA256SUMS` (and, when the GitHub CLI is
 //! installed, against the build provenance GitHub recorded for it), then
-//! copied out of the `.dmg` and checked again: its bundle id, its version
-//! and its code signature. Only then does it replace an installed copy,
-//! in one rename, so a failure part way leaves the old app as it was.
+//! copied out of the `.dmg` and checked again: its bundle id, the release it
+//! says it belongs to and its code signature. Only then does it replace an
+//! installed copy, in one rename, so a failure part way leaves the old app as
+//! it was.
 //!
 //! Gatekeeper checks an app the first time it opens only if a browser (or
 //! another app that marks its downloads) put the quarantine mark on it.
 //! curl does not, so a copy installed here opens without macOS's "cannot
 //! be checked" dialog. The checksum and the provenance are what vouch for
 //! it instead, as they do for the CLI's own archive in `install.sh`.
+//!
+//! The two apps differ where a [`Product`] says: the browser's own version is
+//! Chromium's, so the release it belongs to is a key of its own
+//! (`AgentVaultRelease`); it is built for Apple Silicon only; and an upgrade
+//! never quits it, since it holds the user's tabs.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -29,16 +36,83 @@ use av_core::errors::Exit;
 
 use crate::{CliError, Context, Outcome};
 
-/// The app bundle's name, in `/Applications` or `~/Applications`.
-pub const APP: &str = "agent-vault companion.app";
-/// The app's bundle id (`desktop/Resources/Info.plist`).
-pub const BUNDLE_ID: &str = "com.iolitelabs.agentvault.companion";
-/// The repository whose releases carry the app.
+/// One of the apps a release carries, and what sets it apart.
+#[derive(Debug)]
+pub struct Product {
+    /// The header an install prints above its steps, with the version.
+    pub title: &'static str,
+    /// What a message calls it: "companion" ("installed companion 0.7.0").
+    pub what: &'static str,
+    /// What "is not installed" says: "the companion app".
+    pub the_app: &'static str,
+    /// The command group: `agent-vault <command> install`.
+    pub command: &'static str,
+    /// The app bundle's name, in `/Applications` or `~/Applications`.
+    pub app: &'static str,
+    /// The app's bundle id.
+    pub bundle_id: &'static str,
+    /// The release's `.dmg` is `<dmg_prefix>-<version>.dmg`.
+    pub dmg_prefix: &'static str,
+    /// The `Info.plist` key that holds the release the app belongs to.
+    pub release_key: &'static str,
+    /// The executable a running copy is found by, under `Contents/MacOS`;
+    /// `None`: any process running from inside the bundle.
+    pub executable: Option<&'static str>,
+    /// The largest `.dmg` this app's could be; anything bigger is not it.
+    pub max_dmg: u64,
+    /// Whether an upgrade may quit a running copy (and reopen it). If not,
+    /// it asks the user to quit it first.
+    pub quit_to_replace: bool,
+    /// Built for Apple Silicon only.
+    pub apple_silicon_only: bool,
+    /// What to suggest where the app cannot run (not macOS).
+    pub elsewhere: Option<&'static str>,
+}
+
+/// The companion: `desktop/`, built by the release workflow's `companion` job.
+pub static COMPANION: Product = Product {
+    title: "agent-vault companion",
+    what: "companion",
+    the_app: "the companion app",
+    command: "companion",
+    app: "agent-vault companion.app",
+    bundle_id: "com.iolitelabs.agentvault.companion",
+    dmg_prefix: "agent-vault-companion",
+    release_key: "CFBundleShortVersionString",
+    executable: Some("agent-vault-companion"),
+    // A few megabytes.
+    max_dmg: 256 * 1024 * 1024,
+    quit_to_replace: true,
+    apple_silicon_only: false,
+    elsewhere: Some("agent-vault ui   (the web UI does the same things)"),
+};
+
+/// ioLite Browser: CrimsonWorks-Inc/iolite_browser, built by the release
+/// workflow's `browser` job from the commits `packaging/browser/sources.json`
+/// pins. Its `CFBundleShortVersionString` is Chromium's.
+pub static BROWSER: Product = Product {
+    title: "ioLite Browser",
+    what: "ioLite Browser",
+    the_app: "ioLite Browser",
+    command: "browser",
+    app: "ioLite Browser.app",
+    bundle_id: "com.iolitelabs.agentvault.browser",
+    dmg_prefix: "iolite-browser",
+    release_key: "AgentVaultRelease",
+    // The launcher execs the engine, and the engine starts its helpers,
+    // all from inside the bundle.
+    executable: None,
+    // About 180 MB.
+    max_dmg: 768 * 1024 * 1024,
+    quit_to_replace: false,
+    apple_silicon_only: true,
+    elsewhere: None,
+};
+
+/// The repository whose releases carry the apps.
 const REPO: &str = "CrimsonWorks-Inc/agent-vault";
-/// This CLI's version: the app it installs is the same one.
+/// This CLI's version: the apps it installs belong to the same release.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The release's `.dmg` is a few megabytes; anything near this is not it.
-const MAX_DMG: u64 = 256 * 1024 * 1024;
 /// `SHA256SUMS` lists a handful of files.
 const MAX_SUMS: u64 = 64 * 1024;
 
@@ -63,8 +137,8 @@ fn fail_next(message: impl Into<String>, exit: Exit, next: impl Into<String>) ->
 }
 
 /// The `.dmg` a release carries for `version`.
-pub(crate) fn dmg_name(version: &str) -> String {
-    format!("agent-vault-companion-{version}.dmg")
+pub(crate) fn dmg_name(p: &Product, version: &str) -> String {
+    format!("{}-{version}.dmg", p.dmg_prefix)
 }
 
 /// Where a release's file is downloaded from.
@@ -117,22 +191,22 @@ pub(crate) fn check_download(bytes: &[u8], sums: &str, name: &str) -> Result<(),
 pub(crate) struct AppInfo {
     /// `CFBundleIdentifier`.
     pub id: String,
-    /// `CFBundleShortVersionString`.
+    /// The release it belongs to: the product's `release_key`.
     pub version: String,
 }
 
-/// Whether the app copied out of the `.dmg` is the companion, at `version`.
-pub(crate) fn check_app(info: &AppInfo, version: &str) -> Result<(), CliError> {
-    if info.id != BUNDLE_ID {
+/// Whether the app copied out of the `.dmg` is the product, at `version`.
+pub(crate) fn check_app(p: &Product, info: &AppInfo, version: &str) -> Result<(), CliError> {
+    if info.id != p.bundle_id {
         return Err(fail(format!(
-            "the .dmg holds an app with the id {:?}, not the companion's; refusing to install",
-            info.id
+            "the .dmg holds an app with the id {:?}, not the {}'s; refusing to install",
+            info.id, p.what
         )));
     }
     if info.version != version {
         return Err(fail(format!(
-            "the .dmg holds companion {}, not {version}; refusing to install",
-            info.version
+            "the .dmg holds {} {}, not {version}; refusing to install",
+            p.what, info.version
         )));
     }
     Ok(())
@@ -160,10 +234,10 @@ pub(crate) enum Plan {
     Keep,
     /// A newer one is installed: never go back a version.
     KeepNewer,
-    /// Another version, an unreadable one, or one macOS marked as
-    /// downloaded (a browser's or the Homebrew cask's copy, which macOS
-    /// will not open until it is notarized): replace it with a checked
-    /// copy of this CLI's release.
+    /// Another version, an unreadable one (a local build of the browser
+    /// says no release), or one macOS marked as downloaded (a browser's or
+    /// the Homebrew cask's copy, which macOS will not open until it is
+    /// notarized): replace it with a checked copy of this CLI's release.
     Replace,
 }
 
@@ -197,16 +271,17 @@ pub(crate) fn app_dirs(home: &Path) -> [PathBuf; 2] {
 }
 
 /// The installed copy: the first of `dirs` that has one.
-pub(crate) fn installed_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn installed_in(p: &Product, dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter()
-        .map(|d| d.join(APP))
-        .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        .map(|d| d.join(p.app))
+        .find(|a| a.symlink_metadata().is_ok_and(|m| m.is_dir()))
 }
 
 /// Where to put the app: over the installed copy, else in the first of
 /// `dirs` this user can write to, else the last (the user's own folder,
 /// made if it is missing).
 pub(crate) fn destination(
+    p: &Product,
     dirs: &[PathBuf],
     existing: Option<&Path>,
     writable: impl Fn(&Path) -> bool,
@@ -220,7 +295,7 @@ pub(crate) fn destination(
         .or(dirs.last())
         .cloned()
         .unwrap_or_default();
-    dir.join(APP)
+    dir.join(p.app)
 }
 
 /// Whether this user can make a folder in `dir` (a probe, removed again).
@@ -235,8 +310,9 @@ fn writable(dir: &Path) -> bool {
     }
 }
 
-/// The app's id and version, read from its `Info.plist` by `plutil`.
-fn read_info(app: &Path) -> Option<AppInfo> {
+/// The app's id and the release it belongs to, read from its `Info.plist`
+/// by `plutil`.
+fn read_info(p: &Product, app: &Path) -> Option<AppInfo> {
     let plist = app.join("Contents/Info.plist");
     let key = |k: &str| {
         let out = Command::new("/usr/bin/plutil")
@@ -251,7 +327,7 @@ fn read_info(app: &Path) -> Option<AppInfo> {
     };
     Some(AppInfo {
         id: key("CFBundleIdentifier")?,
-        version: key("CFBundleShortVersionString")?,
+        version: key(p.release_key)?,
     })
 }
 
@@ -264,10 +340,11 @@ fn run_quiet(program: &str, args: &[&OsStr]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The `pgrep -f` pattern for the companion running from `app`, and from
-/// no other copy: its executable's whole path, from the start of the
-/// command line. (The process name alone is cut to 16 characters.)
-pub(crate) fn running_pattern(app: &Path) -> String {
+/// The `pgrep -f` pattern for the app running from `app`, and from no other
+/// copy: its executable's whole path (or the bundle's, for any process in
+/// it), from the start of the command line. (The process name alone is cut
+/// to 16 characters.)
+pub(crate) fn running_pattern(p: &Product, app: &Path) -> String {
     let mut pattern = String::from("^");
     for c in app.to_string_lossy().chars() {
         if r"\.^$|?*+()[]{}".contains(c) {
@@ -275,38 +352,54 @@ pub(crate) fn running_pattern(app: &Path) -> String {
         }
         pattern.push(c);
     }
-    pattern.push_str(r"/Contents/MacOS/agent-vault-companion( |$)");
+    match p.executable {
+        Some(exe) => pattern.push_str(&format!("/Contents/MacOS/{exe}( |$)")),
+        None => pattern.push_str("/Contents/"),
+    }
     pattern
 }
 
-/// Run `pgrep` or `pkill` over this user's companion running from `app`.
-fn run_matching(program: &str, signal: Option<&str>, app: &Path) -> bool {
+/// Run `pgrep` or `pkill` over this user's copy of the app running from `app`.
+fn run_matching(p: &Product, program: &str, signal: Option<&str>, app: &Path) -> bool {
     let mut args: Vec<String> = signal.map(String::from).into_iter().collect();
     if let Some(uid) = crate::own_uid() {
         args.extend(["-U".into(), uid.to_string()]);
     }
-    args.extend(["-f".into(), running_pattern(app)]);
+    args.extend(["-f".into(), running_pattern(p, app)]);
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     run_quiet(program, &args)
 }
 
-/// The companion is running from `app`.
-fn running(app: &Path) -> bool {
-    run_matching("/usr/bin/pgrep", None, app)
+/// The app is running from `app`.
+fn running(p: &Product, app: &Path) -> bool {
+    run_matching(p, "/usr/bin/pgrep", None, app)
 }
 
-/// Ask the companion running from `app` to quit (it quits cleanly on
+/// Ask the app running from `app` to quit (the companion quits cleanly on
 /// SIGTERM, taking its `watch` and `ui` processes with it), and wait for it.
-fn stop_running(app: &Path) -> bool {
-    run_matching("/usr/bin/pkill", Some("-TERM"), app);
+fn stop_running(p: &Product, app: &Path) -> bool {
+    run_matching(p, "/usr/bin/pkill", Some("-TERM"), app);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
-        if !running(app) {
+        if !running(p, app) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     false
+}
+
+/// The refusal when the app is open and may not be quit for it.
+fn quit_it_first(p: &Product, app: &Path) -> CliError {
+    fail_next(
+        format!(
+            "{} is open from {}; it is not replaced while it runs",
+            p.what,
+            app.display()
+        ),
+        Exit::Failure,
+        format!("quit {}, then run this again", p.what),
+    )
 }
 
 fn open_app(app: &Path) -> Result<(), CliError> {
@@ -324,7 +417,7 @@ impl Scratch {
     fn new() -> Result<Self, CliError> {
         let base = std::env::temp_dir();
         for n in 0..32u32 {
-            let path = base.join(format!("agent-vault-companion-{}-{n}", std::process::id()));
+            let path = base.join(format!("agent-vault-app-{}-{n}", std::process::id()));
             match fs::DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -398,17 +491,17 @@ impl Drop for Staged {
     }
 }
 
-fn sibling(dest: &Path, tag: &str) -> PathBuf {
-    dest.with_file_name(format!(".{APP}.{tag}-{}", std::process::id()))
+fn sibling(p: &Product, dest: &Path, tag: &str) -> PathBuf {
+    dest.with_file_name(format!(".{}.{tag}-{}", p.app, std::process::id()))
 }
 
 /// Put `staged` at `dest` in one rename, moving an installed copy aside
 /// first and back if the rename fails.
-fn swap_in(staged: &Path, dest: &Path) -> std::io::Result<()> {
+fn swap_in(p: &Product, staged: &Path, dest: &Path) -> std::io::Result<()> {
     if dest.symlink_metadata().is_err() {
         return fs::rename(staged, dest);
     }
-    let old = sibling(dest, "old");
+    let old = sibling(p, dest, "old");
     fs::rename(dest, &old)?;
     if let Err(e) = fs::rename(staged, dest) {
         let _ = fs::rename(&old, dest);
@@ -470,29 +563,57 @@ fn provenance(dmg: &Path) -> Option<bool> {
     }
 }
 
-fn macos_only() -> Result<(), CliError> {
-    if cfg!(target_os = "macos") {
-        Ok(())
-    } else {
-        Err(fail_next(
-            "the companion app is for macOS",
-            Exit::Usage,
-            "agent-vault ui   (the web UI does the same things)",
-        ))
+/// Whether this Mac has an Apple Silicon processor, even when this CLI is
+/// the Intel build running under Rosetta.
+fn apple_silicon() -> bool {
+    if cfg!(target_arch = "aarch64") {
+        return true;
     }
+    Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.optional.arm64"])
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+}
+
+/// Where the product can run: macOS, and Apple Silicon for the browser.
+fn can_run_here(p: &Product) -> Result<(), CliError> {
+    if !cfg!(target_os = "macos") {
+        let message = format!("{} is for macOS", p.the_app);
+        return Err(match p.elsewhere {
+            Some(next) => fail_next(message, Exit::Usage, next),
+            None => CliError {
+                exit: Exit::Usage,
+                ..fail(message)
+            },
+        });
+    }
+    if p.apple_silicon_only && !apple_silicon() {
+        return Err(CliError {
+            exit: Exit::Usage,
+            ..fail(format!(
+                "{} is built for Apple Silicon Macs only",
+                p.the_app
+            ))
+        });
+    }
+    Ok(())
 }
 
 /// Download this CLI's release of the app and install it at `dest`.
-/// Returns whether a running companion was stopped for it.
-fn install_at(dest: &Path, say: &dyn Fn(&str)) -> Result<bool, CliError> {
-    let name = dmg_name(VERSION);
+/// Returns whether a running copy was stopped for it.
+fn install_at(p: &Product, dest: &Path, say: &dyn Fn(&str)) -> Result<bool, CliError> {
+    let name = dmg_name(p, VERSION);
     let scratch = Scratch::new()?;
     let dmg = scratch.0.join(&name);
     let sums = scratch.0.join("SHA256SUMS");
     say(&format!("  downloading {}", release_url(VERSION, &name)));
-    if !fetch(&release_url(VERSION, &name), &dmg, MAX_DMG) {
+    if !fetch(&release_url(VERSION, &name), &dmg, p.max_dmg) {
         return Err(fail_next(
-            format!("could not download {name}: release v{VERSION} has no companion app, or GitHub could not be reached"),
+            format!(
+                "could not download {name}: release v{VERSION} has no {}, or GitHub could not be reached",
+                p.the_app
+            ),
             Exit::Failure,
             format!("https://github.com/{REPO}/releases/tag/v{VERSION}"),
         ));
@@ -503,22 +624,23 @@ fn install_at(dest: &Path, say: &dyn Fn(&str)) -> Result<bool, CliError> {
         )));
     }
     let sums_text = String::from_utf8_lossy(&read_capped(&sums, MAX_SUMS)?).into_owned();
-    install_from(&dmg, &sums_text, dest, say, &provenance)
+    install_from(p, &dmg, &sums_text, dest, say, &provenance)
 }
 
 /// Check a downloaded `.dmg` and install its app at `dest`, replacing what
 /// is there only once every check has passed: the checksum, the build
-/// provenance (when `gh` can say), and the app's id, version and code
-/// signature. Returns whether a running companion was stopped for it.
+/// provenance (when `gh` can say), and the app's id, release and code
+/// signature. Returns whether a running copy was stopped for it.
 fn install_from(
+    p: &Product,
     dmg: &Path,
     sums_text: &str,
     dest: &Path,
     say: &dyn Fn(&str),
     provenance: &dyn Fn(&Path) -> Option<bool>,
 ) -> Result<bool, CliError> {
-    let name = dmg_name(VERSION);
-    check_download(&read_capped(dmg, MAX_DMG)?, sums_text, &name)?;
+    let name = dmg_name(p, VERSION);
+    check_download(&read_capped(dmg, p.max_dmg)?, sums_text, &name)?;
     say("  checksum ok");
     let built_here = provenance(dmg);
     if built_here == Some(false) {
@@ -538,14 +660,14 @@ fn install_from(
 
     let scratch = Scratch::new()?;
     let mounted = Mounted::attach(dmg, &scratch.0.join("mnt"))?;
-    let source = mounted.0.join(APP);
+    let source = mounted.0.join(p.app);
     if !source.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Err(fail(format!("the .dmg has no {APP}")));
+        return Err(fail(format!("the .dmg has no {}", p.app)));
     }
     let parent = dest.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(parent)
         .map_err(|e| fail(format!("could not make {}: {e}", parent.display())))?;
-    let staged = Staged(sibling(dest, "new"));
+    let staged = Staged(sibling(p, dest, "new"));
     if staged.0.symlink_metadata().is_ok() {
         let _ = fs::remove_dir_all(&staged.0);
     }
@@ -560,10 +682,10 @@ fn install_from(
         ));
     }
     drop(mounted);
-    let Some(info) = read_info(&staged.0) else {
+    let Some(info) = read_info(p, &staged.0) else {
         return Err(fail("the app in the .dmg has no readable Info.plist"));
     };
-    check_app(&info, VERSION)?;
+    check_app(p, &info, VERSION)?;
     if !run_quiet(
         "/usr/bin/codesign",
         &[
@@ -578,18 +700,21 @@ fn install_from(
     }
     say("  app checked (id, version, signature)");
 
-    let was_running = running(dest);
+    let was_running = running(p, dest);
     if was_running {
-        say("  quitting the running companion");
-        if !stop_running(dest) {
+        if !p.quit_to_replace {
+            return Err(quit_it_first(p, dest));
+        }
+        say(&format!("  quitting the running {}", p.what));
+        if !stop_running(p, dest) {
             return Err(fail_next(
-                "the running companion did not quit",
+                format!("the running {} did not quit", p.what),
                 Exit::Failure,
                 "quit it from its menu, then run this again",
             ));
         }
     }
-    swap_in(&staged.0, dest).map_err(|e| {
+    swap_in(p, &staged.0, dest).map_err(|e| {
         fail_next(
             format!("could not put the app at {}: {e}", dest.display()),
             Exit::Failure,
@@ -599,12 +724,15 @@ fn install_from(
     Ok(was_running)
 }
 
-/// `companion install` and `companion upgrade`.
-pub fn install(ctx: &Context, upgrade: bool, no_open: bool) -> Outcome {
-    macos_only()?;
+/// `<command> install` and `<command> upgrade`.
+pub fn install(ctx: &Context, p: &Product, upgrade: bool, no_open: bool) -> Outcome {
+    can_run_here(p)?;
     let dirs = app_dirs(&crate::home_dir());
-    let existing = installed_in(&dirs);
-    let previous = existing.as_deref().and_then(read_info).map(|i| i.version);
+    let existing = installed_in(p, &dirs);
+    let previous = existing
+        .as_deref()
+        .and_then(|a| read_info(p, a))
+        .map(|i| i.version);
     let say = |line: &str| {
         if !ctx.json {
             println!("{line}");
@@ -612,9 +740,9 @@ pub fn install(ctx: &Context, upgrade: bool, no_open: bool) -> Outcome {
     };
     if upgrade && existing.is_none() {
         return Err(fail_next(
-            "the companion app is not installed",
+            format!("{} is not installed", p.the_app),
             Exit::NotFound,
-            "agent-vault companion install",
+            format!("agent-vault {} install", p.command),
         ));
     }
     let marked = existing.as_deref().is_some_and(quarantined);
@@ -624,11 +752,12 @@ pub fn install(ctx: &Context, upgrade: bool, no_open: bool) -> Outcome {
         let version = previous.clone().unwrap_or_default();
         let human = if step == Plan::KeepNewer {
             format!(
-                "companion {version} is installed at {}, newer than this CLI ({VERSION}); left as it is",
+                "{} {version} is installed at {}, newer than this CLI ({VERSION}); left as it is",
+                p.what,
                 app.display()
             )
         } else {
-            format!("companion {version} is installed at {}", app.display())
+            format!("{} {version} is installed at {}", p.what, app.display())
         };
         ctx.out(
             Some(&human),
@@ -636,12 +765,19 @@ pub fn install(ctx: &Context, upgrade: bool, no_open: bool) -> Outcome {
         );
         return Ok(0);
     }
-    let dest = destination(&dirs, existing.as_deref(), writable);
-    say(&format!("agent-vault companion {VERSION}"));
+    // An app that may not be quit for this is asked about before the
+    // download, not after it.
+    if let Some(app) = existing.as_deref() {
+        if !p.quit_to_replace && running(p, app) {
+            return Err(quit_it_first(p, app));
+        }
+    }
+    let dest = destination(p, &dirs, existing.as_deref(), writable);
+    say(&format!("{} {VERSION}", p.title));
     if marked && previous.as_deref() == Some(VERSION) {
         say("  the installed copy is marked as downloaded, so macOS would ask about it; replacing it with a checked one");
     }
-    let was_running = install_at(&dest, &say)?;
+    let was_running = install_at(p, &dest, &say)?;
     let opened = (!no_open || was_running) && open_app(&dest).is_ok();
     let verb = match previous.as_deref() {
         None if existing.is_none() => "installed",
@@ -649,8 +785,9 @@ pub fn install(ctx: &Context, upgrade: bool, no_open: bool) -> Outcome {
         _ => "upgraded",
     };
     let human = format!(
-        "{} companion {VERSION} at {}{}",
+        "{} {} {VERSION} at {}{}",
         ctx.paint("32", verb),
+        p.what,
         dest.display(),
         if opened { "; it is open" } else { "" }
     );
@@ -667,27 +804,29 @@ pub fn install(ctx: &Context, upgrade: bool, no_open: bool) -> Outcome {
     Ok(0)
 }
 
-/// `companion open`.
-pub fn open(ctx: &Context) -> Outcome {
-    macos_only()?;
-    let Some(app) = installed_in(&app_dirs(&crate::home_dir())) else {
+/// `<command> open`.
+pub fn open(ctx: &Context, p: &Product) -> Outcome {
+    can_run_here(p)?;
+    let Some(app) = installed_in(p, &app_dirs(&crate::home_dir())) else {
         return Err(fail_next(
-            "the companion app is not installed",
+            format!("{} is not installed", p.the_app),
             Exit::NotFound,
-            "agent-vault companion install",
+            format!("agent-vault {} install", p.command),
         ));
     };
     open_app(&app)?;
-    let version = read_info(&app).map(|i| i.version);
+    let version = read_info(p, &app).map(|i| i.version);
     let behind = version
         .as_deref()
         .is_some_and(|v| v != VERSION && !is_newer(v, VERSION));
     let mut human = format!("opened {}", app.display());
     if behind {
         human.push_str(&format!(
-            "\n{} it is companion {}; this CLI is {VERSION}: agent-vault companion upgrade",
+            "\n{} it is {} {}; this CLI is {VERSION}: agent-vault {} upgrade",
             ctx.paint("2", "note:"),
-            version.as_deref().unwrap_or("")
+            p.what,
+            version.as_deref().unwrap_or(""),
+            p.command
         ));
     }
     ctx.out(
@@ -705,7 +844,11 @@ mod tests {
 
     #[test]
     fn the_release_names_and_urls_are_this_version() {
-        assert_eq!(dmg_name("0.5.3"), "agent-vault-companion-0.5.3.dmg");
+        assert_eq!(
+            dmg_name(&COMPANION, "0.5.3"),
+            "agent-vault-companion-0.5.3.dmg"
+        );
+        assert_eq!(dmg_name(&BROWSER, "0.8.0"), "iolite-browser-0.8.0.dmg");
         assert_eq!(
             release_url("0.5.3", "SHA256SUMS"),
             "https://github.com/CrimsonWorks-Inc/agent-vault/releases/download/v0.5.3/SHA256SUMS"
@@ -781,10 +924,36 @@ mod tests {
             id: id.into(),
             version: version.into(),
         };
-        assert!(check_app(&app(BUNDLE_ID, "0.5.3"), "0.5.3").is_ok());
-        assert!(check_app(&app("com.example.other", "0.5.3"), "0.5.3").is_err());
-        assert!(check_app(&app(BUNDLE_ID, "0.5.2"), "0.5.3").is_err());
-        assert!(check_app(&app(&format!("{BUNDLE_ID}.x"), "0.5.3"), "0.5.3").is_err());
+        let id = COMPANION.bundle_id;
+        assert!(check_app(&COMPANION, &app(id, "0.5.3"), "0.5.3").is_ok());
+        assert!(check_app(&COMPANION, &app("com.example.other", "0.5.3"), "0.5.3").is_err());
+        assert!(check_app(&COMPANION, &app(id, "0.5.2"), "0.5.3").is_err());
+        assert!(check_app(&COMPANION, &app(&format!("{id}.x"), "0.5.3"), "0.5.3").is_err());
+    }
+
+    /// Each app is itself and no other: the companion's .dmg never installs
+    /// as the browser, nor the browser's as the companion.
+    #[test]
+    fn only_the_browser_of_this_release_is_installed_as_the_browser() {
+        let app = |id: &str, version: &str| AppInfo {
+            id: id.into(),
+            version: version.into(),
+        };
+        let id = BROWSER.bundle_id;
+        assert!(check_app(&BROWSER, &app(id, "0.8.0"), "0.8.0").is_ok());
+        let other = check_app(&BROWSER, &app(COMPANION.bundle_id, "0.8.0"), "0.8.0").unwrap_err();
+        assert!(
+            other.message.contains("not the ioLite Browser's"),
+            "{}",
+            other.message
+        );
+        assert!(check_app(&COMPANION, &app(id, "0.8.0"), "0.8.0").is_err());
+        let older = check_app(&BROWSER, &app(id, "0.7.0"), "0.8.0").unwrap_err();
+        assert!(
+            older.message.contains("holds ioLite Browser 0.7.0"),
+            "{}",
+            older.message
+        );
     }
 
     #[test]
@@ -803,6 +972,7 @@ mod tests {
         // The cask's copy of the same version: macOS will not open it.
         assert_eq!(plan(true, Some("0.5.3"), true, "0.5.3"), Plan::Replace);
         assert_eq!(plan(true, Some("0.5.2"), false, "0.5.3"), Plan::Replace);
+        // A local build of the browser says no release.
         assert_eq!(plan(true, None, false, "0.5.3"), Plan::Replace);
         // Newer stays, marked or not.
         assert_eq!(plan(true, Some("0.5.4"), false, "0.5.3"), Plan::KeepNewer);
@@ -814,7 +984,7 @@ mod tests {
     #[test]
     fn the_quarantine_mark_is_seen() {
         let scratch = Scratch::new().unwrap();
-        let app = scratch.0.join(APP);
+        let app = scratch.0.join(COMPANION.app);
         fs::create_dir_all(&app).unwrap();
         assert!(!quarantined(&app));
         let mark: [&OsStr; 4] = [
@@ -831,15 +1001,17 @@ mod tests {
     fn the_app_goes_over_the_installed_copy_else_where_this_user_can_write() {
         let home = PathBuf::from("/Users/someone");
         let dirs = app_dirs(&home);
-        let user = home.join("Applications").join(APP);
-        let system = PathBuf::from("/Applications").join(APP);
-        assert_eq!(destination(&dirs, Some(&user), |_| true), user);
-        assert_eq!(destination(&dirs, None, |_| true), system);
-        assert_eq!(
-            destination(&dirs, None, |d| d != Path::new("/Applications")),
-            user
-        );
-        assert_eq!(destination(&dirs, None, |_| false), user);
+        for p in [&COMPANION, &BROWSER] {
+            let user = home.join("Applications").join(p.app);
+            let system = PathBuf::from("/Applications").join(p.app);
+            assert_eq!(destination(p, &dirs, Some(&user), |_| true), user);
+            assert_eq!(destination(p, &dirs, None, |_| true), system);
+            assert_eq!(
+                destination(p, &dirs, None, |d| d != Path::new("/Applications")),
+                user
+            );
+            assert_eq!(destination(p, &dirs, None, |_| false), user);
+        }
     }
 
     #[test]
@@ -848,16 +1020,19 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let system = root.join("system");
         let user = root.join("user");
+        let app = COMPANION.app;
         fs::create_dir_all(&system).unwrap();
-        fs::create_dir_all(user.join(APP)).unwrap();
+        fs::create_dir_all(user.join(app)).unwrap();
         let dirs = [system.clone(), user.clone()];
-        assert_eq!(installed_in(&dirs), Some(user.join(APP)));
-        fs::create_dir_all(system.join(APP)).unwrap();
-        assert_eq!(installed_in(&dirs), Some(system.join(APP)));
+        assert_eq!(installed_in(&COMPANION, &dirs), Some(user.join(app)));
+        // The other app's copy is not this one.
+        assert_eq!(installed_in(&BROWSER, &dirs), None);
+        fs::create_dir_all(system.join(app)).unwrap();
+        assert_eq!(installed_in(&COMPANION, &dirs), Some(system.join(app)));
         // A file of that name is not an app.
-        fs::remove_dir_all(system.join(APP)).unwrap();
-        fs::write(system.join(APP), b"").unwrap();
-        assert_eq!(installed_in(&dirs), Some(user.join(APP)));
+        fs::remove_dir_all(system.join(app)).unwrap();
+        fs::write(system.join(app), b"").unwrap();
+        assert_eq!(installed_in(&COMPANION, &dirs), Some(user.join(app)));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -866,43 +1041,48 @@ mod tests {
         let root = std::env::temp_dir().join(format!("av-companion-swap-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        let dest = root.join(APP);
+        let dest = root.join(COMPANION.app);
         fs::create_dir_all(dest.join("old")).unwrap();
         // Nothing staged: the rename fails, and the old copy is back.
-        assert!(swap_in(&root.join("missing"), &dest).is_err());
+        assert!(swap_in(&COMPANION, &root.join("missing"), &dest).is_err());
         assert!(dest.join("old").is_dir());
         // Staged: it replaces the old copy, which is gone.
         let staged = root.join("staged");
         fs::create_dir_all(staged.join("new")).unwrap();
-        swap_in(&staged, &dest).unwrap();
+        swap_in(&COMPANION, &staged, &dest).unwrap();
         assert!(dest.join("new").is_dir());
         assert!(!dest.join("old").exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A stand-in companion packed in a .dmg the way the release packs it:
-    /// `/usr/bin/true` as its executable, signed ad hoc, and changed after
-    /// signing when `tamper` is set.
+    /// A stand-in app packed in a .dmg the way the release packs it:
+    /// `/usr/bin/true` as its executable, its release under the product's
+    /// key (the browser's own version is Chromium's), signed ad hoc, and
+    /// changed after signing when `tamper` is set.
     #[cfg(target_os = "macos")]
-    fn fake_dmg(dir: &Path, id: &str, version: &str, tamper: bool) -> PathBuf {
+    fn fake_dmg(p: &Product, dir: &Path, id: &str, version: &str, tamper: bool) -> PathBuf {
         let stage = dir.join(format!("stage-{id}-{version}-{tamper}"));
-        let app = stage.join(APP);
+        let app = stage.join(p.app);
         fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-        fs::copy(
-            "/usr/bin/true",
-            app.join("Contents/MacOS/agent-vault-companion"),
-        )
-        .unwrap();
+        fs::copy("/usr/bin/true", app.join("Contents/MacOS/main")).unwrap();
+        let release = if p.release_key == "CFBundleShortVersionString" {
+            format!("<key>CFBundleShortVersionString</key><string>{version}</string>")
+        } else {
+            format!(
+                "<key>CFBundleShortVersionString</key><string>160.0.8190.0</string>\n<key>{}</key><string>{version}</string>",
+                p.release_key
+            )
+        };
         fs::write(
             app.join("Contents/Info.plist"),
             format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>agent-vault-companion</string>
+<key>CFBundleExecutable</key><string>main</string>
 <key>CFBundleIdentifier</key><string>{id}</string>
-<key>CFBundleShortVersionString</key><string>{version}</string>
+{release}
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>"#
             ),
@@ -916,7 +1096,7 @@ mod tests {
         ];
         assert!(run_quiet("/usr/bin/codesign", &sign));
         if tamper {
-            let exe = app.join("Contents/MacOS/agent-vault-companion");
+            let exe = app.join("Contents/MacOS/main");
             let mut bytes = fs::read(&exe).unwrap();
             bytes.push(0);
             fs::write(&exe, bytes).unwrap();
@@ -939,14 +1119,13 @@ mod tests {
     /// the installed copy exactly as it was, and a good one replaces it with
     /// nothing left beside it.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn a_dmg_is_installed_only_once_every_check_passes() {
+    fn installs_only_once_every_check_passes(p: &Product) {
         let scratch = Scratch::new().unwrap();
-        let good = fake_dmg(&scratch.0, BUNDLE_ID, VERSION, false);
-        let older = fake_dmg(&scratch.0, BUNDLE_ID, "0.0.1", false);
-        let other = fake_dmg(&scratch.0, "com.example.other", VERSION, false);
-        let tampered = fake_dmg(&scratch.0, BUNDLE_ID, VERSION, true);
-        let name = dmg_name(VERSION);
+        let good = fake_dmg(p, &scratch.0, p.bundle_id, VERSION, false);
+        let older = fake_dmg(p, &scratch.0, p.bundle_id, "0.0.1", false);
+        let other = fake_dmg(p, &scratch.0, "com.example.other", VERSION, false);
+        let tampered = fake_dmg(p, &scratch.0, p.bundle_id, VERSION, true);
+        let name = dmg_name(p, VERSION);
         let listed = |dmg: &Path| {
             format!(
                 "{}  {name}\n",
@@ -954,7 +1133,7 @@ mod tests {
             )
         };
         let apps = scratch.0.join("Applications");
-        let dest = apps.join(APP);
+        let dest = apps.join(p.app);
         fs::create_dir_all(dest.join("Contents/installed")).unwrap();
         let untouched = || {
             assert!(
@@ -971,7 +1150,7 @@ mod tests {
         let unknown = |_: &Path| None;
 
         // The checksum listed is another file's.
-        let refused = install_from(&good, &listed(&older), &dest, &quiet, &unknown).unwrap_err();
+        let refused = install_from(p, &good, &listed(&older), &dest, &quiet, &unknown).unwrap_err();
         assert!(
             refused.message.contains("checksum mismatch"),
             "{}",
@@ -980,31 +1159,33 @@ mod tests {
         untouched();
         // gh says the .dmg was not built by the release workflow.
         let refused =
-            install_from(&good, &listed(&good), &dest, &quiet, &|_| Some(false)).unwrap_err();
+            install_from(p, &good, &listed(&good), &dest, &quiet, &|_| Some(false)).unwrap_err();
         assert!(
             refused.message.contains("attestation"),
             "{}",
             refused.message
         );
         untouched();
-        // The .dmg holds another version, or another app.
-        let refused = install_from(&older, &listed(&older), &dest, &quiet, &unknown).unwrap_err();
+        // The .dmg holds another release, or another app.
+        let refused =
+            install_from(p, &older, &listed(&older), &dest, &quiet, &unknown).unwrap_err();
         assert!(
-            refused.message.contains("holds companion 0.0.1"),
+            refused.message.contains(&format!("holds {} 0.0.1", p.what)),
             "{}",
             refused.message
         );
         untouched();
         // The app was changed after it was signed.
         let refused =
-            install_from(&tampered, &listed(&tampered), &dest, &quiet, &unknown).unwrap_err();
+            install_from(p, &tampered, &listed(&tampered), &dest, &quiet, &unknown).unwrap_err();
         assert!(
             refused.message.contains("code signature"),
             "{}",
             refused.message
         );
         untouched();
-        let refused = install_from(&other, &listed(&other), &dest, &quiet, &unknown).unwrap_err();
+        let refused =
+            install_from(p, &other, &listed(&other), &dest, &quiet, &unknown).unwrap_err();
         assert!(
             refused.message.contains("com.example.other"),
             "{}",
@@ -1012,12 +1193,13 @@ mod tests {
         );
         untouched();
 
-        let stopped = install_from(&good, &listed(&good), &dest, &quiet, &|_| Some(true)).unwrap();
+        let stopped =
+            install_from(p, &good, &listed(&good), &dest, &quiet, &|_| Some(true)).unwrap();
         assert!(!stopped, "nothing was running from the scratch folder");
         assert_eq!(
-            read_info(&dest),
+            read_info(p, &dest),
             Some(AppInfo {
-                id: BUNDLE_ID.into(),
+                id: p.bundle_id.into(),
                 version: VERSION.into()
             })
         );
@@ -1034,17 +1216,43 @@ mod tests {
         assert!(run_quiet("/usr/bin/codesign", &verify));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_dmg_is_installed_only_once_every_check_passes() {
+        installs_only_once_every_check_passes(&COMPANION);
+    }
+
+    /// The same for the browser, whose release is its own key: a .dmg whose
+    /// app says Chromium's version alone, or another release, is refused.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_browser_dmg_is_installed_only_once_every_check_passes() {
+        installs_only_once_every_check_passes(&BROWSER);
+    }
+
     #[test]
     fn only_the_copy_being_replaced_is_quit() {
         assert_eq!(
-            running_pattern(Path::new("/Applications/agent-vault companion.app")),
+            running_pattern(
+                &COMPANION,
+                Path::new("/Applications/agent-vault companion.app")
+            ),
             r"^/Applications/agent-vault companion\.app/Contents/MacOS/agent-vault-companion( |$)"
         );
         // The pattern is a regular expression; the path's own characters
         // match only themselves.
         assert_eq!(
-            running_pattern(Path::new("/x/a+b (1)/[c]")),
+            running_pattern(&COMPANION, Path::new("/x/a+b (1)/[c]")),
             r"^/x/a\+b \(1\)/\[c\]/Contents/MacOS/agent-vault-companion( |$)"
+        );
+        // The browser: the launcher execs the engine, which starts helpers;
+        // any of them from inside the bundle is the browser running.
+        assert_eq!(
+            running_pattern(
+                &BROWSER,
+                Path::new("/Users/me/Applications/ioLite Browser.app")
+            ),
+            r"^/Users/me/Applications/ioLite Browser\.app/Contents/"
         );
     }
 
@@ -1070,14 +1278,60 @@ mod tests {
             .unwrap();
         let found = (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(50));
-            running(&app)
+            running(&COMPANION, &app)
         });
-        let elsewhere = running(&scratch.0.join("Apps").join(APP))
-            || running(&scratch.0.join("Other").join("agent-vault companionXapp"));
-        assert!(stop_running(&app), "SIGTERM reached it");
+        let elsewhere = running(&COMPANION, &scratch.0.join("Apps").join(COMPANION.app))
+            || running(
+                &COMPANION,
+                &scratch.0.join("Other").join("agent-vault companionXapp"),
+            );
+        assert!(stop_running(&COMPANION, &app), "SIGTERM reached it");
         let _ = child.kill();
         let _ = child.wait();
         assert!(found, "pgrep found the copy at that path");
         assert!(!elsewhere, "and no other");
+    }
+
+    /// A browser that is open is never quit for an upgrade: the install
+    /// refuses, and the installed copy stays as it was.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_open_browser_is_not_replaced() {
+        use std::os::unix::process::CommandExt;
+        let scratch = Scratch::new().unwrap();
+        let good = fake_dmg(&BROWSER, &scratch.0, BROWSER.bundle_id, VERSION, false);
+        let sums = format!(
+            "{}  {}\n",
+            av_core::canon::sha256(&fs::read(&good).unwrap()),
+            dmg_name(&BROWSER, VERSION)
+        );
+        let dest = scratch.0.join("Applications").join(BROWSER.app);
+        fs::create_dir_all(dest.join("Contents/installed")).unwrap();
+        // A helper of the installed browser, as `pgrep -f` sees one.
+        let helper = dest.join("Contents/Frameworks/x/Helpers/ioLite Helper");
+        let mut child = Command::new("/bin/sleep")
+            .arg0(&helper)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let seen = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            running(&BROWSER, &dest)
+        });
+        let refused = install_from(&BROWSER, &good, &sums, &dest, &|_| {}, &|_| None).unwrap_err();
+        let still_running = running(&BROWSER, &dest);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen, "the browser's helper was seen");
+        assert!(
+            refused.message.contains("not replaced while it runs"),
+            "{}",
+            refused.message
+        );
+        assert!(still_running, "it was not quit");
+        assert!(
+            dest.join("Contents/installed").is_dir(),
+            "the copy is as it was"
+        );
     }
 }

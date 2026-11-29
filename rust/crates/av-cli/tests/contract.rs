@@ -133,6 +133,9 @@ approvals, audit, listeners
   companion install | companion upgrade [--no-open]
                                        the macOS companion app, for this version
   companion open                       open the installed app
+  browser install | browser upgrade [--no-open]
+                                       ioLite Browser (Apple Silicon), for this version
+  browser open                         open the installed browser
   companion status | companion remove  Touch ID in the companion app
   companion enroll <key> [--label T]   (the companion runs this for you)
   companion enable-unlock              (this too)
