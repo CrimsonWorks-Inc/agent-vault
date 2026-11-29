@@ -165,6 +165,7 @@ internal sealed class TrayCompanion : IDisposable
             SaveSetting(() => Settings.Open("https://github.com/CrimsonWorks-Inc/agent-vault/releases"));
             return;
         }
+        if (action.Kind == ActionKind.Panic) webOpen?.Cancel();
         if (!action.Confirmed && action.Confirmation(snapshot) is { } confirm)
         {
             flyout.Confirm(action, confirm.Title, confirm.Text);
@@ -180,7 +181,6 @@ internal sealed class TrayCompanion : IDisposable
         var check = action.Kind is ActionKind.TestKey or ActionKind.TestKeys;
         if (check && checking) { flyout.Tell("Still checking keys…"); return; }
         if (!brake && !check && changing) { flyout.Tell("Another vault action is still running."); return; }
-        if (action.Kind == ActionKind.Panic) webOpen?.Cancel();
         if (brake) braking++;
         else if (check) checking = true;
         else changing = true;

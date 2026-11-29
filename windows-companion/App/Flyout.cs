@@ -38,6 +38,7 @@ internal sealed class Flyout : Window
     private IntPtr previousForeground;
     private readonly Dictionary<string, string> pageFocus = new();
     private (VaultAction Action, string Title, string Text)? confirmation;
+    private FrameworkElement? confirmationTrigger;
 
     public event Action<VaultAction>? Invoked;
     public event Action<bool>? SetNotifications;
@@ -200,6 +201,7 @@ internal sealed class Flyout : Window
 
     public void Confirm(VaultAction action, string heading, string body)
     {
+        confirmationTrigger = Keyboard.FocusedElement as FrameworkElement;
         confirmation = (action, heading, body);
         RenderRows();
         ((FrameworkElement)((Border)cards.Children[0]).Child).MoveFocus(
@@ -208,9 +210,12 @@ internal sealed class Flyout : Window
 
     private void CancelConfirmation()
     {
+        var trigger = confirmationTrigger;
+        confirmationTrigger = null;
         confirmation = null;
         RenderRows();
-        panic.Focus();
+        if (trigger?.Tag is string id) FocusRow(id);
+        else if (trigger is null || !trigger.Focus()) panic.Focus();
     }
 
     private void Dismiss()
@@ -340,8 +345,11 @@ internal sealed class Flyout : Window
                     _ => "Stop this key"
                 }, () =>
                 {
+                    confirmationTrigger = null;
                     confirmation = null;
                     RenderRows();
+                    if (confirm.Action.Kind == ActionKind.Panic) panic.Focus();
+                    else back.Focus();
                     Invoked?.Invoke(confirm.Action with { Confirmed = true });
                 }, Destructive: true)];
         }
