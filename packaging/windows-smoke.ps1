@@ -68,7 +68,7 @@ try {
     $null = Invoke-Vault @('passphrase','set') @($passphrase,$passphrase)
     $null = Invoke-Vault @('--json','cred','add','smoke','--host','127.0.0.1:17414','--scheme','http','--site','header:x-smoke') @($fixtureValue,$passphrase)
     $session = Invoke-Vault @('--json','session','create','--cred','smoke','--methods','GET','--paths','/probe') @($passphrase) | ConvertFrom-Json
-    $grant = $session.grants[0]
+    $grant = $session.data.grants[0]
     if (!$grant.placeholder) { throw 'The session did not issue a placeholder' }
     $response = Invoke-WebRequest 'http://127.0.0.1:17411/p/smoke/probe' -Headers @{'x-smoke'=$grant.placeholder}
     if ($response.Content -ne 'vault-smoke') { throw 'The gateway response did not match the fixture' }
@@ -92,6 +92,7 @@ $user = "$env:COMPUTERNAME\$testUser"
 $testPassword = [guid]::NewGuid().ToString() + 'aA0!'
 $securePassword = ConvertTo-SecureString $testPassword -AsPlainText -Force
 New-LocalUser -Name $testUser -Password $securePassword | Out-Null
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
 $credential = [pscredential]::new($user, $securePassword)
 $powershell = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
 try {
@@ -114,7 +115,8 @@ $cli = "$env:ProgramFiles/agent-vault/bin/agent-vault.exe"
 $result = & $cli --json status
 if ($LASTEXITCODE -ne 0) { exit 3 }
 try {
-    $null = ConvertFrom-Json $result -ErrorAction Stop
+    $status = ConvertFrom-Json ($result -join "`n") -ErrorAction Stop
+    if (!$status.ok) { exit 5 }
     [void][System.IO.Directory]::GetFileSystemEntries("$env:ProgramData/agent-vault/vault")
     exit 1
 } catch [System.UnauthorizedAccessException] {

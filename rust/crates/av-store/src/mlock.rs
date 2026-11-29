@@ -542,26 +542,38 @@ pub mod winacl {
         protect_path(path, &[me])
     }
 
-    /// Whether `path`'s DACL admits `sid` (a test and audit helper).
+    /// Whether the explicit DACL on `path` admits the given SID.
     pub fn dacl_admits(path: &Path, sid: &str) -> std::io::Result<bool> {
-        // SAFETY: the descriptor is allocated by the API and freed with
-        // LocalFree; ACEs are walked by their own size fields only.
+        Ok(read_dacl(path)?.1.iter().any(|allowed| allowed == sid))
+    }
+
+    /// Check that a private path grants access only to this user and SYSTEM.
+    pub fn dacl_is_private(path: &Path) -> std::io::Result<bool> {
+        let (protected, allowed) = read_dacl(path)?;
+        let me = current_user_sid()?;
+        Ok(protected
+            && allowed.iter().any(|sid| sid == &me)
+            && allowed.iter().all(|sid| sid == &me || sid == "S-1-5-18"))
+    }
+
+    fn read_dacl(path: &Path) -> std::io::Result<(bool, Vec<String>)> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{
+            GetAce, GetSecurityDescriptorControl, ACCESS_ALLOWED_ACE, ACE_HEADER,
+            DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        };
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+
+        // SAFETY: Windows supplies the descriptor and its ACL. We read only
+        // allowed ACEs while the descriptor lives, then free both allocations.
         unsafe {
-            use windows_sys::Win32::Security::Authorization::{
-                ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-            };
-            use windows_sys::Win32::Security::{
-                GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
-            };
-            let name: Vec<u16> = path
-                .as_os_str()
-                .to_string_lossy()
-                .encode_utf16()
-                .chain([0])
-                .collect();
-            let mut dacl: *mut ACL = std::ptr::null_mut();
-            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
-            if GetNamedSecurityInfoW(
+            let mut dacl = std::ptr::null_mut();
+            let mut descriptor = std::ptr::null_mut();
+            let rc = GetNamedSecurityInfoW(
                 name.as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
@@ -569,40 +581,54 @@ pub mod winacl {
                 std::ptr::null_mut(),
                 &mut dacl,
                 std::ptr::null_mut(),
-                &mut sd,
-            ) != 0
-            {
-                return Err(std::io::Error::last_os_error());
+                &mut descriptor,
+            );
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(rc as i32));
             }
-            let count = (*dacl).AceCount;
-            let mut found = false;
-            for i in 0..count {
-                let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
-                if GetAce(dacl, i as u32, &mut ace) == 0 {
-                    continue;
+            let result = (|| {
+                let mut control = 0;
+                let mut revision = 0;
+                if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
+                    return Err(std::io::Error::last_os_error());
                 }
-                let a = &*(ace.cast::<ACCESS_ALLOWED_ACE>());
-                if a.Header.AceType != 0 {
-                    continue;
+                if dacl.is_null() {
+                    return Err(std::io::Error::other("the DACL is unrestricted"));
                 }
-                let mut wide: *mut u16 = std::ptr::null_mut();
-                if ConvertSidToStringSidW((&a.SidStart as *const u32).cast_mut().cast(), &mut wide)
-                    == 0
-                {
-                    continue;
+                let mut allowed = Vec::new();
+                for i in 0..(*dacl).AceCount {
+                    let mut raw = std::ptr::null_mut();
+                    if GetAce(dacl, u32::from(i), &mut raw) == 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let header = &*raw.cast::<ACE_HEADER>();
+                    // Other ACE types can grant rights through different
+                    // fields, so refuse to classify those DACLs as private.
+                    if header.AceType != 0 {
+                        return Err(std::io::Error::other("the DACL has an unsupported entry"));
+                    }
+                    let ace = raw.cast::<ACCESS_ALLOWED_ACE>();
+                    let mut wide = std::ptr::null_mut();
+                    if ConvertSidToStringSidW(
+                        std::ptr::addr_of_mut!((*ace).SidStart).cast(),
+                        &mut wide,
+                    ) == 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let mut len = 0;
+                    while *wide.add(len) != 0 {
+                        len += 1;
+                    }
+                    allowed.push(String::from_utf16_lossy(std::slice::from_raw_parts(
+                        wide, len,
+                    )));
+                    LocalFree(wide.cast());
                 }
-                let mut n = 0usize;
-                while *wide.add(n) != 0 {
-                    n += 1;
-                }
-                let s = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-                windows_sys::Win32::Foundation::LocalFree(wide.cast());
-                if s == sid {
-                    found = true;
-                }
-            }
-            windows_sys::Win32::Foundation::LocalFree(sd.cast());
-            Ok(found)
+                Ok((control & SE_DACL_PROTECTED != 0, allowed))
+            })();
+            LocalFree(descriptor);
+            result
         }
     }
 }
@@ -616,8 +642,13 @@ fn note_lock_failure(flag: &AtomicBool) -> bool {
     if flag.swap(true, Ordering::Relaxed) {
         return false;
     }
+    #[cfg(unix)]
     tracing::warn!(
         "mlock refused: the vault master key is not held in locked memory and may be swapped to disk (raise RLIMIT_MEMLOCK to fix)"
+    );
+    #[cfg(windows)]
+    tracing::warn!(
+        "VirtualLock refused: the vault master key is not held in locked memory and may be swapped to disk"
     );
     true
 }

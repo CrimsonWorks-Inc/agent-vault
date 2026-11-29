@@ -4019,8 +4019,7 @@ pub async fn doctor(ctx: &Context) -> Outcome {
             }
             #[cfg(windows)]
             if std::fs::metadata(&dir).is_ok() {
-                let me = av_daemon::peercred::current_user_sid().unwrap_or_default();
-                let ok = av_store::mlock::winacl::dacl_admits(&dir, &me).unwrap_or(false);
+                let ok = av_store::mlock::winacl::dacl_is_private(&dir).unwrap_or(false);
                 checks.push((
                     "vault directory admits only you".into(),
                     ok,

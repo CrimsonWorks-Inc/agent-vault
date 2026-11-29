@@ -1,7 +1,7 @@
 //! `agent-vault watch`: follow the daemon's pending stream and notify.
 //! Ports `src/cli/watch.js`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -138,7 +138,7 @@ type ControlStream = UnixStream;
 #[cfg(windows)]
 type ControlStream = tokio::net::windows::named_pipe::NamedPipeClient;
 
-async fn http_get_stream(path: &PathBuf) -> std::io::Result<ControlStream> {
+async fn http_get_stream(path: &Path) -> std::io::Result<ControlStream> {
     #[cfg(unix)]
     let mut stream = UnixStream::connect(path).await?;
     #[cfg(windows)]

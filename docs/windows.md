@@ -62,8 +62,9 @@ PowerShell where you will use the CLI. Only one Windows SID is enrolled.
    test credential with read access to your profile. The CLI should confirm
    the slug without printing the credential.
 4. Run `$session = (& $av --json session create --cred gh --methods GET --paths /user) | ConvertFrom-Json`.
-   The result should contain a session ID and a grant. Give the agent only
-   the grant's URL and placeholder, never the original credential.
+   The result should contain a session ID and a grant under `$session.data`.
+   Give the agent only the URL and placeholder from
+   `$session.data.grants[0]`.
 5. From an agent client or a second shell, request `GET /p/gh/user` at
    `http://127.0.0.1:7411` with `Authorization: Bearer <placeholder>`.
    It should receive the GitHub profile. Request a different path and

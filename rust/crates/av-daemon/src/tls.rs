@@ -179,8 +179,7 @@ pub fn load_material(cert: &Path, key: &Path) -> std::io::Result<TlsMaterial> {
             ));
         }
     }
-    // On Windows there are no mode bits; the key lives in the vault
-    // directory whose DACL admits only the owner/service, checked there.
+    // Unix checks permission bits. Windows checks the key DACL.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -192,6 +191,13 @@ pub fn load_material(cert: &Path, key: &Path) -> std::io::Result<TlsMaterial> {
                 mode
             )));
         }
+    }
+    #[cfg(windows)]
+    if !av_store::mlock::winacl::dacl_is_private(key)? {
+        return Err(std::io::Error::other(format!(
+            "tls key {} must be private to the daemon account",
+            key.display()
+        )));
     }
     Ok(TlsMaterial {
         cert: std::fs::read(cert)?,
