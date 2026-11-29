@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace AgentVault.Companion;
 
-public enum Reach { Loading, Missing, Down, Up }
+public enum Reach { Loading, Missing, Untrusted, Down, Up }
 public enum Health { Unknown, Ok, Problem }
 public enum TrayState { Unreachable, Ready, Locked, Waiting }
 public record Status(string Version, bool Locked);
@@ -19,6 +19,8 @@ public record Key(string Slug, string Service, Health Health, bool Stopped, bool
 public record Agent(string Id, string Name, bool Connected = false);
 public record Snapshot(Reach Reach = Reach.Loading, Status? Status = null)
 {
+    public string? CliPath { get; init; }
+    public string? Reason { get; init; }
     public Pending[]? Pending { get; init; }
     public Session[]? Sessions { get; init; }
     public Key[]? Keys { get; init; }
@@ -31,6 +33,7 @@ public record Snapshot(Reach Reach = Reach.Loading, Status? Status = null)
         Reach.Up when Status is { } status =>
             $"agent-vault {status.Version} · {(status.Locked ? "Locked" : "Unlocked")}",
         Reach.Missing => "agent-vault is not set up on this computer",
+        Reach.Untrusted => "This agent-vault install cannot be trusted",
         Reach.Down => "agent-vault is not answering",
         _ => "Checking agent-vault…"
     };
@@ -56,9 +59,9 @@ public static partial class Model
         var result = new StringBuilder();
         foreach (var rune in value.EnumerateRunes())
         {
-            if (Rune.GetUnicodeCategory(rune) != UnicodeCategory.Control &&
+            if (Rune.GetUnicodeCategory(rune) is not (UnicodeCategory.Control or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) &&
                 rune.Value is not (0x061c or 0x200e or 0x200f or
-                    >= 0x202a and <= 0x202e or >= 0x2066 and <= 0x2069 or 0xfffe or 0xffff))
+                    >= 0x202a and <= 0x202e or >= 0x2066 and <= 0x2069 or 0x200b or 0x200c or 0x2060 or 0xfeff or >= 0xe0000 and <= 0xe007f or 0xfffe or 0xffff))
                 result.Append(rune.ToString());
         }
         var text = result.ToString().Trim();

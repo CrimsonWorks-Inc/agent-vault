@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -12,6 +13,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
 namespace AgentVault.Companion.Windows;
@@ -22,15 +24,28 @@ internal static class Program
     private static void Main(string[] args)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+#if COMPANION_PREVIEW
         if (args is ["--render-previews", _] or ["--render-previews", _, "--try-native-toast"])
         {
-            Preview.Render(args[1], args.Length == 3);
+            Preview.Render(app, args[1], args.Length == 3);
             return;
         }
+#endif
+        ThemeTokens.Apply(app, ThemeMode.System);
+        using var open = new EventWaitHandle(false, EventResetMode.AutoReset,
+            @"Local\com.iolitelabs.agentvault.companion.open");
         using var mutex = new Mutex(true, @"Local\com.iolitelabs.agentvault.companion", out var first);
-        if (!first) return;
+        if (!first)
+        {
+            if (!args.Contains("--toast-activated")) open.Set();
+            return;
+        }
         using var companion = new TrayCompanion(app);
+        var activation = ThreadPool.RegisterWaitForSingleObject(open,
+            (_, _) => app.Dispatcher.BeginInvoke(companion.OpenFlyout), null, Timeout.Infinite, false);
+        app.Exit += (_, _) => activation.Unregister(null);
         app.Startup += (_, _) => companion.Start();
+#if COMPANION_PREVIEW
         if (args is ["--smoke-tray"])
         {
             var smoke = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -41,6 +56,7 @@ internal static class Program
             };
             smoke.Start();
         }
+#endif
         app.Run();
     }
 }
@@ -55,19 +71,22 @@ internal sealed class TrayCompanion : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(15) };
     private readonly Toasts toasts;
-    private readonly Icon[] icons;
+    private readonly Dictionary<(TrayState State, int Count, int Size), Icon> icons = new();
     private readonly Forms.ContextMenuStrip trayMenu = new();
     private Snapshot snapshot = new();
     private bool refreshing;
     private bool refreshAgain;
-    private bool acting;
+    private CancellationTokenSource? webOpen;
+    private readonly SemaphoreSlim brakes = new(1);
+    private bool checking, changing;
+    private int braking;
 
     public TrayCompanion(Application app)
     {
         this.app = app;
         toasts = new Toasts(() => app.Dispatcher.BeginInvoke(OpenFlyout));
-        icons = Enum.GetValues<TrayState>().Select(MakeIcon).ToArray();
-        tray.Icon = icons[(int)snapshot.TrayState];
+        UpdateIcon();
+        SystemEvents.UserPreferenceChanged += PreferenceChanged;
         tray.Text = snapshot.Tooltip;
         // The native tray context menu also provides a keyboard route from Win+B.
         trayMenu.Items.Add("Open agent-vault companion", null, (_, _) => OpenFlyout());
@@ -76,8 +95,7 @@ internal sealed class TrayCompanion : IDisposable
         tray.MouseClick += (_, args) =>
         {
             if (args.Button != Forms.MouseButtons.Left) return;
-            if (flyout.IsVisible) flyout.Hide();
-            else OpenFlyout();
+            OpenFlyout();
         };
         flyout.Invoked += Perform;
         flyout.SetNotifications += on => SaveSetting(() => Settings.Notifications = on);
@@ -88,6 +106,9 @@ internal sealed class TrayCompanion : IDisposable
 
     public void Start()
     {
+        try { Settings.RepairStartupPath(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException)
+        { flyout.Tell(error.Message); }
         tray.Visible = true;
         timer.Start();
         _ = Watch();
@@ -103,7 +124,7 @@ internal sealed class TrayCompanion : IDisposable
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
 
-    private void OpenFlyout()
+    internal void OpenFlyout()
     {
         Paint();
         flyout.OpenNearTray();
@@ -124,7 +145,7 @@ internal sealed class TrayCompanion : IDisposable
                 foreach (var notice in notices.Compare(snapshot, next, DateTimeOffset.UtcNow))
                     if (Settings.Notifications) toasts.Post(notice);
                 snapshot = next;
-                tray.Icon = icons[(int)next.TrayState];
+                UpdateIcon();
                 tray.Text = Model.Clean(next.Tooltip, 63);
                 if (flyout.IsVisible) Paint();
             }
@@ -139,58 +160,133 @@ internal sealed class TrayCompanion : IDisposable
     {
         if (action.Kind == ActionKind.Refresh) { RequestRefresh(); return; }
         if (action.Kind == ActionKind.Quit) { app.Shutdown(); return; }
-        if (acting) return;
-        acting = true;
+        if (action.Kind == ActionKind.Install)
+        {
+            SaveSetting(() => Settings.Open("https://github.com/CrimsonWorks-Inc/agent-vault/releases"));
+            return;
+        }
+        if (!action.Confirmed && action.Confirmation(snapshot) is { } confirm)
+        {
+            flyout.Confirm(action, confirm.Title, confirm.Text);
+            return;
+        }
+        if (action.WebRoute is not null)
+        {
+            await OpenWeb(action);
+            return;
+        }
+
+        var brake = action.Kind is ActionKind.Panic or ActionKind.Lock or ActionKind.Revoke;
+        var check = action.Kind is ActionKind.TestKey or ActionKind.TestKeys;
+        if (check && checking) { flyout.Tell("Still checking keys…"); return; }
+        if (!brake && !check && changing) { flyout.Tell("Another vault action is still running."); return; }
+        if (action.Kind == ActionKind.Panic) webOpen?.Cancel();
+        if (brake) braking++;
+        else if (check) checking = true;
+        else changing = true;
+        ShowActivity();
+        var entered = false;
+        string[] ended = [];
         try
         {
-            if (action.Confirmation(snapshot) is { } confirm &&
-                MessageBox.Show(flyout, confirm.Text, confirm.Title, MessageBoxButton.OKCancel,
-                    MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
-                return;
-            if (action.WebRoute is not null)
+            if (brake)
             {
-                flyout.Tell("Opening the vault…");
-                var opened = await cli.OpenWeb(action, Listeners.OwnedBy, Settings.Open, lifetime.Token);
-                flyout.Tell(opened ? "" : "Could not open the vault.");
-                return;
+                await brakes.WaitAsync(lifetime.Token);
+                entered = true;
             }
-            var ended = action.Kind switch
+            var before = snapshot;
+            ended = action.Kind switch
             {
-                ActionKind.Revoke when action.Value is { } id => new[] { id },
-                ActionKind.Panic => snapshot.Sessions?.Select(s => s.Id).ToArray() ?? [],
+                ActionKind.Revoke when action.Value is { } id => [id],
+                ActionKind.Panic => before.Sessions?.Select(s => s.Id).ToArray() ?? [],
                 _ => []
             };
             notices.EndedByUser(ended);
-            flyout.Tell("Working…");
-            var data = await cli.Act(action, lifetime.Token);
-            var ok = data.ValueKind != System.Text.Json.JsonValueKind.Undefined;
-            if (!ok) notices.NotEnded(ended);
-            flyout.Tell(ok ? action.Success(snapshot, data) : "That did not work. Check that agent-vault is answering.");
+            var reply = await cli.Act(action, lifetime.Token);
+            if (reply.Error is not null) notices.NotEnded(ended);
+            flyout.Tell(reply.Error ?? action.Success(before, reply.Data));
             RequestRefresh();
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        catch (Win32Exception) { flyout.Tell("Could not open the vault."); }
-        finally { acting = false; }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { notices.NotEnded(ended); }
+        finally
+        {
+            if (entered) brakes.Release();
+            if (brake) braking--;
+            else if (check) checking = false;
+            else changing = false;
+            ShowActivity();
+        }
+    }
+
+    private async Task OpenWeb(VaultAction action)
+    {
+        if (webOpen is not null) { flyout.Tell("The vault is still opening…"); return; }
+        if (braking > 0) { flyout.Tell("Wait for the vault action to finish before opening the vault."); return; }
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        webOpen = pending;
+        ShowActivity();
+        try
+        {
+            var error = await cli.OpenWeb(action, Listeners.OwnedBy, Settings.Open, pending.Token, lifetime.Token);
+            flyout.Tell(error ?? "");
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
+        catch (Win32Exception) { flyout.Tell("Windows could not open the browser."); }
+        finally
+        {
+            webOpen = null;
+            ShowActivity();
+        }
+    }
+
+    private void ShowActivity()
+    {
+        var activity = new List<string>();
+        if (braking > 0) activity.Add(braking > 1 ? "Vault actions queued…" : "Updating the vault…");
+        if (checking) activity.Add("Still checking keys…");
+        if (changing) activity.Add("Working…");
+        if (webOpen is not null) activity.Add("Opening the vault…");
+        flyout.ShowActivity(string.Join("  ", activity));
+    }
+
+    private void PreferenceChanged(object sender, UserPreferenceChangedEventArgs args) =>
+        app.Dispatcher.BeginInvoke(() =>
+        {
+            ThemeTokens.Apply(app, ThemeMode.System);
+            flyout.UpdateFrameTheme();
+            UpdateIcon();
+            if (flyout.IsVisible) Paint();
+        });
+
+    private void UpdateIcon()
+    {
+        var count = snapshot.TrayState == TrayState.Waiting ? Math.Min(snapshot.Pending?.Length ?? 0, 10) : 0;
+        var scale = TaskbarPlacement.Anchor().Scale;
+        var size = scale <= 1 ? 16 : scale <= 1.25 ? 20 : scale <= 1.5 ? 24 : 32;
+        var id = (snapshot.TrayState, count, size);
+        if (!icons.TryGetValue(id, out var icon)) icons.Add(id, icon = MakeIcon(id.Item1, count, size));
+        tray.Icon = icon;
     }
 
     private void SaveSetting(Action save)
     {
         try { save(); flyout.Tell(""); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or Win32Exception)
-        { flyout.Tell("That did not work."); }
+        { flyout.Tell(error is IOException ? Model.Clean(error.Message, 160) : "Windows could not save that setting."); }
         Paint();
     }
 
-    private static Icon MakeIcon(TrayState state)
+    private static Icon MakeIcon(TrayState state, int count, int size)
     {
         var resource = Application.GetResourceStream(new Uri("/agent-vault-companion;component/Mark.png", UriKind.Relative));
         using var stream = resource.Stream;
         using var mark = new Bitmap(stream);
-        using var bitmap = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+        using var bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using var graphics = Graphics.FromImage(bitmap);
+        graphics.ScaleTransform(size / 32f, size / 32f);
         graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         // A light mark on a dark tile remains readable on either taskbar theme.
-        using var tile = new SolidBrush(Color.FromArgb(24, 31, 41));
+        using var tile = new SolidBrush(Rgb(ThemeTokens.TrayPlate));
         graphics.FillEllipse(tile, 0, 0, 29, 29);
         using var matrix = new ImageAttributes();
         matrix.SetColorMatrix(new ColorMatrix { Matrix00 = 0, Matrix11 = 0, Matrix22 = 0,
@@ -199,18 +295,35 @@ internal sealed class TrayCompanion : IDisposable
 
         using var status = new SolidBrush(state switch
         {
-            TrayState.Ready => Color.FromArgb(100, 218, 150),
-            TrayState.Locked => Color.FromArgb(114, 183, 255),
-            TrayState.Waiting => Color.FromArgb(255, 190, 78),
-            _ => Color.FromArgb(193, 201, 211)
+            TrayState.Ready => Rgb(ThemeTokens.TrayReady),
+            TrayState.Locked => Rgb(ThemeTokens.TrayLocked),
+            TrayState.Waiting => Rgb(ThemeTokens.TrayWaiting),
+            _ => Rgb(ThemeTokens.TrayDown)
         });
-        graphics.FillEllipse(tile, 18, 18, 14, 14);
-        graphics.FillEllipse(status, 20, 20, 10, 10);
+        graphics.FillEllipse(tile, 14, 14, 18, 18);
+        graphics.FillEllipse(status, 15, 15, 17, 17);
+        using var ink = new SolidBrush(Rgb(ThemeTokens.TrayPlate));
+        using var pen = new Pen(ink, 2);
+        if (state == TrayState.Locked)
+        {
+            graphics.DrawArc(pen, 20, 18, 7, 8, 180, 180);
+            graphics.FillRectangle(ink, 19, 22, 9, 7);
+        }
+        else if (state == TrayState.Ready) graphics.DrawLines(pen, [new System.Drawing.Point(19, 23), new(22, 27), new(28, 20)]);
+        else
+        {
+            var badge = state == TrayState.Unreachable ? "!" : count == 10 ? "+" : count == 0 ? "?" : count.ToString();
+            using var font = new System.Drawing.Font("Segoe UI", 13, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
+            using var alignment = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            graphics.DrawString(badge, font, ink, new RectangleF(15, 15, 17, 17), alignment);
+        }
         var handle = bitmap.GetHicon();
         using var temp = Icon.FromHandle(handle);
         try { return (Icon)temp.Clone(); }
         finally { _ = DestroyIcon(handle); }
     }
+
+    private static Color Rgb(int rgb) => Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
 
     public void Dispose()
     {
@@ -218,7 +331,9 @@ internal sealed class TrayCompanion : IDisposable
         lifetime.Cancel();
         tray.Dispose();
         trayMenu.Dispose();
-        foreach (var icon in icons) icon.Dispose();
+        SystemEvents.UserPreferenceChanged -= PreferenceChanged;
+        foreach (var icon in icons.Values) icon.Dispose();
+        cli.Dispose();
         toasts.Dispose();
         lifetime.Dispose();
     }
@@ -227,9 +342,10 @@ internal sealed class TrayCompanion : IDisposable
     private static extern bool DestroyIcon(IntPtr icon);
 }
 
+#if COMPANION_PREVIEW
 internal static class Preview
 {
-    public static void Render(string directory, bool tryNative)
+    public static void Render(Application app, string directory, bool tryNative)
     {
         Directory.CreateDirectory(directory);
         var now = DateTimeOffset.UtcNow;
@@ -241,10 +357,13 @@ internal static class Preview
             Keys = [new("example-key", "OpenAI", Health.Ok, false, false),
                 new("expired-key", "Other service", Health.Problem, false, false)]
         };
-        var flyout = new Flyout();
-        flyout.ExpandRequestForPreview("sr_example");
-        flyout.Paint(state, true, false, false);
-        flyout.SavePreview(Path.Combine(directory, "flyout.png"));
+        foreach (var (mode, name) in new[] { (ThemeMode.Light, "light"), (ThemeMode.Dark, "dark") })
+        {
+            ThemeTokens.Apply(app, mode);
+            var flyout = new Flyout();
+            flyout.Paint(state, true, false, false);
+            flyout.SavePreview(Path.Combine(directory, $"flyout-{name}.png"));
+        }
 
         var notice = new Notices().Compare(new(), state, now).Single();
         var xml = Toasts.Payload(notice);
@@ -266,3 +385,4 @@ internal static class Preview
         if (tryNative) NativeToastPreview.TryCapture(notice, directory);
     }
 }
+#endif

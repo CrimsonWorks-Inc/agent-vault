@@ -22,14 +22,26 @@ internal static class Settings
     }
     public static bool StartAtLogin
     {
-        get { using var key = Registry.CurrentUser.OpenSubKey(Run); return key?.GetValue(RunName) is not null; }
+        get { using var key = Registry.CurrentUser.OpenSubKey(Run); return string.Equals(key?.GetValue(RunName) as string, QuotedExecutable, StringComparison.OrdinalIgnoreCase); }
         set
         {
             using var key = Registry.CurrentUser.CreateSubKey(Run);
+            if (value && IsTemporary) throw new IOException("Extract the companion to a permanent folder before enabling Start at login.");
             if (value) key.SetValue(RunName, QuotedExecutable);
             else key.DeleteValue(RunName, throwOnMissingValue: false);
         }
     }
+    private static bool IsTemporary => Environment.ProcessPath is { } path &&
+        Path.GetFullPath(path).StartsWith(Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar)
+            + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    public static void RepairStartupPath()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(Run);
+        if (key?.GetValue(RunName) is string previous && !StartAtLogin && !IsTemporary)
+            StartAtLogin = true;
+    }
+
     public static string QuotedExecutable => $"\"{Environment.ProcessPath}\"";
 
     public static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
@@ -97,7 +109,11 @@ internal sealed class Toasts : IDisposable
     {
         var xml = new XElement("toast", new XElement("visual", new XElement("binding",
             new XAttribute("template", "ToastGeneric"),
-            new XElement("text", notice.Title), new XElement("text", notice.Body))));
+            new XElement("text", notice.Title),
+            new XElement("text", notice.Hint is null ? notice.Body :
+                notice.Body[..^notice.Hint.Length].TrimEnd()),
+            notice.Hint is null ? null : new XElement("text",
+                new XAttribute("placement", "attribution"), notice.Hint))));
         var document = new XmlDocument();
         document.LoadXml(xml.ToString(SaveOptions.DisableFormatting));
         return document;
@@ -132,7 +148,7 @@ public sealed class ToastClassFactory(Action showFlyout) : IToastClassFactory
         instance = IntPtr.Zero;
         if (outer != IntPtr.Zero) return unchecked((int)0x80040110); // CLASS_E_NOAGGREGATION
         var unknown = Marshal.GetIUnknownForObject(new ToastActivation(showFlyout));
-        try { return Marshal.QueryInterface(unknown, ref iid, out instance); }
+        try { return Marshal.QueryInterface(unknown, in iid, out instance); }
         finally { Marshal.Release(unknown); }
     }
 
@@ -162,11 +178,11 @@ internal static class Listeners
     {
         var found = false;
         // IPv4 and IPv6 listener tables must both agree about this port.
-        return CheckTable(2, 24, 8, 20, link.Port, pid, ref found) &&
-               CheckTable(23, 56, 20, 52, link.Port, pid, ref found) && found;
+        return CheckTable(2, link.Port, pid, ref found) &&
+               CheckTable(23, link.Port, pid, ref found) && found;
     }
 
-    private static bool CheckTable(int family, int stride, int portOffset, int pidOffset, int port, int pid, ref bool found)
+    private static bool CheckTable(int family, int port, int pid, ref bool found)
     {
         const uint insufficientBuffer = 122;
         const int ownerPidListener = 3;
@@ -181,19 +197,10 @@ internal static class Listeners
             {
                 var result = GetExtendedTcpTable(buffer, ref size, false, family, ownerPidListener, 0);
                 if (result == insufficientBuffer) continue;
-                if (result != 0 || capacity < sizeof(int)) return false;
-                var rows = Marshal.ReadInt32(buffer);
-                if (rows < 0 || rows > (capacity - sizeof(int)) / stride) return false;
-                for (var row = 0; row < rows; row++)
-                {
-                    var offset = sizeof(int) + row * stride;
-                    var localPort = Marshal.ReadByte(buffer, offset + portOffset) * 256 +
-                                    Marshal.ReadByte(buffer, offset + portOffset + 1);
-                    if (localPort != port) continue;
-                    if (Marshal.ReadInt32(buffer, offset + pidOffset) != pid) return false;
-                    found = true;
-                }
-                return true;
+                if (result != 0 || size > capacity) return false;
+                var table = new byte[size];
+                Marshal.Copy(buffer, table, 0, size);
+                return ListenerTable.Check(table, family == 23, port, pid, ref found);
             }
             finally { Marshal.FreeHGlobal(buffer); }
         }

@@ -1,6 +1,6 @@
 namespace AgentVault.Companion;
 
-public record Notice(string Title, string Body);
+public record Notice(string Title, string Body, string? Hint = null);
 
 public sealed class Notices
 {
@@ -85,15 +85,17 @@ public sealed class Notices
                 _ => "Something needs your decision"
             };
             var how = item.Kind == "credential" ? "to check the host and type the key" : "to review it";
-            return new(title, string.Join('\n', new[] { Detail(item), $"{look} {how}." }.OfType<string>()));
+            var hint = $"{look} {how}.";
+            return new(title, string.Join('\n', new[] { Detail(item), hint }.OfType<string>()), hint);
         }
         var lines = items.Take(3).Select(Line).ToList();
-        if (items.Length > 3) lines.Add($"and {items.Length - 3} more");
-        lines.Add($"{look} to review them.");
-        return new($"{items.Length} things are waiting for your decision", string.Join('\n', lines));
+        if (items.Length > 3) lines[^1] += $" · and {items.Length - 3} more";
+        var review = $"{look} to review them.";
+        lines.Add(review);
+        return new($"{items.Length} things are waiting for your decision", string.Join('\n', lines), review);
     }
 
-    private static string? Hosts(Pending item) => item.Hosts.Length == 0 ? null : string.Join(", ", item.Hosts);
+    private static string? Hosts(Pending item) => item.Hosts.Length == 0 ? null : Model.Clean(string.Join(", ", item.Hosts), 80);
 
     private static string? Detail(Pending item)
     {

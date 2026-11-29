@@ -5,10 +5,10 @@ namespace AgentVault.Companion;
 public enum ActionKind
 {
     Review, OpenVault, Unlock, AddKey, StartSession, ReleaseKey, ReplaceKey,
-    Revoke, StopKey, TestKeys, TestKey, Connect, Lock, Panic, Refresh, Quit
+    Revoke, StopKey, TestKeys, TestKey, Connect, Lock, Panic, Refresh, Quit, Install, Settings
 }
 
-public record VaultAction(ActionKind Kind, string? Value = null)
+public record VaultAction(ActionKind Kind, string? Value = null, bool Confirmed = false)
 {
     public static IReadOnlyList<Agent> Agents { get; } = Array.AsReadOnly(new Agent[]
     {
@@ -109,7 +109,17 @@ public static class Menu
     public static IReadOnlyList<MenuRow> Rows(Snapshot state, DateTimeOffset now)
     {
         var rows = new List<MenuRow>();
-        if (state.Reach != Reach.Up) return rows;
+        if (state.Reach != Reach.Up)
+        {
+            if (state.Reason is { } reason) rows.Add(new(reason));
+            if (state.Reach == Reach.Down)
+                rows.Add(new("Check that the agent-vault service is running in Windows Services, then choose Refresh."));
+            if (state.Reach == Reach.Untrusted && state.CliPath is { } path)
+                rows.Add(new(Model.Clean(path, 240)));
+            if (state.Reach is Reach.Missing or Reach.Untrusted)
+                rows.Add(Item("Set up agent-vault…", ActionKind.Install));
+            return rows;
+        }
 
         rows.Add(new(state.Pending switch
         {
@@ -140,6 +150,12 @@ public static class Menu
         rows.Add(Item("Panic: revoke everything…", ActionKind.Panic));
         return rows;
     }
+
+    public static IReadOnlyList<MenuRow> Utilities { get; } = Array.AsReadOnly(new[]
+    {
+        Item("Settings", ActionKind.Settings), Item("Refresh", ActionKind.Refresh),
+        Item("Quit companion", ActionKind.Quit)
+    });
 
     private static MenuRow Request(Pending item, DateTimeOffset now)
     {
@@ -184,9 +200,10 @@ public static class Menu
         [
             new(detail),
             Item("Replace this key's value in the vault…", ActionKind.ReplaceKey, key.Slug),
-            Item("Check this key", ActionKind.TestKey, key.Slug),
-            key.Stopped ? Item("Allow this key again in the vault…", ActionKind.ReleaseKey, key.Slug)
-                : Item("Stop all use of this key…", ActionKind.StopKey, key.Slug)
+            ..key.Stopped
+                ? new[] { Item("Allow this key again in the vault…", ActionKind.ReleaseKey, key.Slug) }
+                : new[] { Item("Check this key", ActionKind.TestKey, key.Slug),
+                    Item("Stop all use of this key…", ActionKind.StopKey, key.Slug) }
         ]);
     }
 

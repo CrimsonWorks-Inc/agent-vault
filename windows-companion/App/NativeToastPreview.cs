@@ -1,3 +1,4 @@
+#if COMPANION_PREVIEW
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -83,3 +84,4 @@ internal static class NativeToastPreview
     private static void Record(string directory, string reason) =>
         File.WriteAllText(Path.Combine(directory, "toast-native-status.txt"), reason + Environment.NewLine);
 }
+#endif
