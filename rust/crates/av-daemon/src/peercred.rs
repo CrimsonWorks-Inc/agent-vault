@@ -593,9 +593,9 @@ mod windows_tests {
 
         use av_store::mlock::winacl::{dacl_matches, system_folder, SystemFolder};
         use windows_sys::Win32::Security::{
-            CheckTokenMembership, CreateWellKnownSid, ImpersonateLoggedOnUser, LogonUserW,
-            RevertToSelf, WinBuiltinAdministratorsSid, LOGON32_LOGON_INTERACTIVE,
-            LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT,
+            CreateWellKnownSid, EqualSid, GetTokenInformation, ImpersonateLoggedOnUser, LogonUserW,
+            RevertToSelf, TokenGroups, WinBuiltinAdministratorsSid, LOGON32_LOGON_INTERACTIVE,
+            LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, SID_AND_ATTRIBUTES, TOKEN_GROUPS,
         };
 
         let account = std::env::var("AV_SMOKE_ACCOUNT").unwrap();
@@ -660,35 +660,61 @@ mod windows_tests {
             sid_of_token(token.as_raw_handle()).unwrap(),
             current_user_sid().unwrap()
         );
-        // SAFETY: the token stays open through impersonation. A thread
-        // impersonation guard is established before executing any probe.
-        assert_ne!(unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) }, 0);
-        let _restore = RestoreIdentity;
         let mut admin_sid = [0usize; 16];
         let mut size = std::mem::size_of_val(&admin_sid) as u32;
-        let mut admin = 0;
-        // SAFETY: admin_sid is aligned and large enough for the well-known
-        // SID; the null token asks Windows to check the impersonated thread.
+        // SAFETY: Windows fills the aligned group buffer through the token
+        // handle. Its GroupCount bounds the trailing SID_AND_ATTRIBUTES array.
         unsafe {
             assert_ne!(
                 CreateWellKnownSid(
                     WinBuiltinAdministratorsSid,
                     std::ptr::null_mut(),
                     admin_sid.as_mut_ptr().cast(),
-                    &mut size
+                    &mut size,
                 ),
                 0
             );
+            let mut bytes = 0;
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenGroups,
+                std::ptr::null_mut(),
+                0,
+                &mut bytes,
+            );
+            let mut buffer = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
             assert_ne!(
-                CheckTokenMembership(
-                    std::ptr::null_mut(),
-                    admin_sid.as_mut_ptr().cast(),
-                    &mut admin
+                GetTokenInformation(
+                    token.as_raw_handle(),
+                    TokenGroups,
+                    buffer.as_mut_ptr().cast(),
+                    bytes,
+                    &mut bytes
                 ),
                 0
+            );
+            let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+            let entries = std::slice::from_raw_parts(
+                std::ptr::addr_of!((*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
+                (*groups).GroupCount as usize,
+            );
+            assert!(
+                entries
+                    .iter()
+                    .all(|group| EqualSid(group.Sid, admin_sid.as_mut_ptr().cast()) == 0),
+                "the probe must run with a standard-user token"
             );
         }
-        assert_eq!(admin, 0, "the probe must run with a standard-user token");
+
+        // SAFETY: the token stays open through impersonation. The guard
+        // restores the original identity even if a probe asserts.
+        if unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) } == 0 {
+            panic!(
+                "could not impersonate the fixture user: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        let _restore = RestoreIdentity;
         let error = std::fs::read_dir(vault).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         let error = std::fs::OpenOptions::new()
