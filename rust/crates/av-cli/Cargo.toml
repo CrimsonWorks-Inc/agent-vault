@@ -33,3 +33,8 @@ assert_cmd.workspace = true
 av-core.workspace = true
 av-store.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+windows-service.workspace = true
+tempfile.workspace = true

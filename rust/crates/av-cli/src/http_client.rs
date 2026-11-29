@@ -4,7 +4,9 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
 
@@ -44,6 +46,7 @@ pub(crate) fn socket_read_timeout() -> Option<Duration> {
 
 /// `GET`/`POST` on a Unix socket. `Connection: close`; the body is read to
 /// EOF, honoring `Content-Length` and chunked transfer.
+#[cfg(unix)]
 pub fn request_unix(
     socket: &Path,
     method: &str,
@@ -180,4 +183,34 @@ fn decode_chunked(mut data: &[u8]) -> std::io::Result<Vec<u8>> {
         data = &data[len + 2..];
     }
     Ok(out)
+}
+
+/// The control request over the Windows named pipe. Before anything is
+/// sent, the server behind the pipe must be the daemon: on a system
+/// install its owner is the service account, on a dev install it
+/// is this user's own account. A squatter fails that check and never sees
+/// a byte, passphrase included (docs/windows.md).
+#[cfg(windows)]
+pub fn request_pipe(
+    pipe: &str,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    extra: &[(&str, &str)],
+) -> std::io::Result<HttpResponse> {
+    let mut stream = av_daemon::peercred::connect_pipe(pipe, &expected_server_sid()?)?;
+    exchange(&mut stream, method, path, "localhost", body, extra)
+}
+
+#[cfg(windows)]
+pub(crate) fn expected_server_sid() -> std::io::Result<String> {
+    use av_store::mlock::winacl::{system_folder, SystemFolder};
+    let state = system_folder(SystemFolder::ProgramFiles)?.join("agent-vault/state.json");
+    match std::fs::symlink_metadata(state) {
+        Ok(_) => av_daemon::peercred::service_user_sid(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            av_daemon::peercred::current_user_sid()
+        }
+        Err(error) => Err(error),
+    }
 }

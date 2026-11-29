@@ -9,7 +9,6 @@
 //! `src/store/vault.js`.
 
 use std::fs::OpenOptions;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use rusqlite::config::DbConfig;
@@ -39,13 +38,14 @@ pub const PRAGMAS: &[(&str, &str)] = &[
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     // Create the file ourselves, 0600, so there is no window in which SQLite
     // has made it with the process umask.
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
+    // On Windows the mode is a DACL applied right after creation; there is
+    // no umask window because the vault directory already carries it.
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    crate::platform::open_options_private(&mut opts)
         .open(path)
         .map_err(io_err)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(io_err)?;
+    crate::platform::set_file_private(path).map_err(io_err)?;
 
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -201,8 +201,10 @@ mod tests {
         assert!(r.is_err(), "defensive mode refuses schema edits");
     }
 
+    #[cfg(unix)] // Mode bits are Unix-only; Windows uses a DACL (platform.rs).
     #[test]
     fn file_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
         let (dir, _conn) = temp_db();
         let mode = std::fs::metadata(dir.path().join(DB_FILE))
             .unwrap()

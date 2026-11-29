@@ -2572,7 +2572,6 @@ impl Vault {
     /// `src/store/vault.js`.
     pub fn create(dir: &Path, opts: CreateOptions) -> Result<Vault> {
         use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         let probe = VmkWrap {
             class: opts.factor,
             salt: None,
@@ -2597,11 +2596,9 @@ impl Vault {
                 "the passphrase factor needs a passphrase".into(),
             ));
         }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        crate::platform::create_dir_private(dir)?;
+        #[cfg(unix)]
+        crate::platform::set_dir_private(dir)?;
         // A JS vault (vault.json) in the same dir is one too: its device key
         // must never be overwritten. That vault is migrated, not recreated.
         if dir.join(VAULT_DB_FILE).exists() || dir.join(LEGACY_VAULT_FILE).exists() {
@@ -2612,13 +2609,16 @@ impl Vault {
         }
         let device_key = crypto::random_key()?;
         {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(dir.join(DEVICE_KEY_FILE))?;
+            let kp = dir.join(DEVICE_KEY_FILE);
+            #[cfg(windows)] // Reject reparse points before opening the device key.
+            if std::fs::symlink_metadata(&kp).is_ok_and(|m| crate::platform::is_link(&m)) {
+                return Err(Error::Invariant("the device key path is a symlink".into()));
+            }
+            let mut ko = std::fs::OpenOptions::new();
+            ko.write(true).create(true).truncate(true);
+            let mut f = crate::platform::open_options_private(&mut ko).open(&kp)?;
+            #[cfg(windows)]
+            crate::platform::set_file_private(&kp)?;
             f.write_all(device_key.expose())?;
             f.sync_all()?;
         }
@@ -5464,4 +5464,35 @@ pub(crate) mod tests_support {
     pub(crate) fn vmk(v: &Vault) -> Key32 {
         v.vmk_key().unwrap()
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn vault_creation_refuses_a_reparse_point_at_the_device_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = dir.path().join("device.key");
+    let cmd = crate::mlock::winacl::system_folder(crate::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(link, dir.path().join(DEVICE_KEY_FILE));
+    let result = Vault::create(
+        dir.path(),
+        CreateOptions {
+            factor: FactorClass::None,
+            passphrase: None,
+        },
+    );
+    assert!(
+        matches!(result, Err(Error::Invariant(message)) if message.contains("device key path"))
+    );
 }

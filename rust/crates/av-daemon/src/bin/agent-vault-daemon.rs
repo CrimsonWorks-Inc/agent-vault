@@ -2,6 +2,8 @@
 //! the `_agentvault` user. Ports `bin/agent-vault-daemon.js`; all of the work
 //! is in [`av_daemon::run_from_env`].
 
+#![forbid(unsafe_code)]
+
 fn main() {
     // launchd and systemd start it with no arguments; these are for people.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,6 +20,10 @@ fn main() {
             env!("CARGO_PKG_VERSION")
         );
         return;
+    }
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--service") {
+        std::process::exit(av_daemon::peercred::dispatch_windows_service());
     }
     std::process::exit(av_daemon::run_from_env().code());
 }

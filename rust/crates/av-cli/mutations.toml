@@ -7,6 +7,7 @@ file = "src/setup.rs"
 from = "    if meta.file_type().is_symlink() {\n        return Err(Die::new(\n            format!(\"refusing to install: {} is a symbolic link.\", src.display()),"
 to = "    if false {\n        return Err(Die::new(\n            format!(\"refusing to install: {} is a symbolic link.\", src.display()),"
 test = "installer_refuses_a_symlinked"
+target = "unix"
 
 [[mutation]]
 name = "the install copy keeps a symlink instead of the target bytes"
@@ -14,6 +15,7 @@ file = "src/setup.rs"
 from = "    std::fs::copy(src, dst)?;"
 to = "    std::os::unix::fs::symlink(src, dst)?;"
 test = "copy_dereference_writes_the_target_bytes"
+target = "unix"
 
 [[mutation]]
 name = "a missing privileged helper falls back to PATH"
@@ -24,6 +26,7 @@ from = '''    Err(format!(
     ))'''
 to = "    Ok(std::path::PathBuf::from(cmd))"
 test = "resolve_bin_is_absolute"
+target = "unix"
 
 [[mutation]]
 name = "an unknown helper is run by its bare name"
@@ -33,6 +36,7 @@ from = '''        return Err(format!(
         ));'''
 to = "        return Ok(std::path::PathBuf::from(cmd));"
 test = "resolve_bin_is_absolute"
+target = "unix"
 
 [[mutation]]
 name = "the installer will install the app directory over itself"
@@ -40,6 +44,7 @@ file = "src/setup.rs"
 from = "    source == app || source.starts_with(&app) || app.starts_with(&source)"
 to = "    false"
 test = "self_install_and_systemd"
+target = "unix"
 
 [[mutation]]
 name = "a reinstall starts systemd instead of restarting it"
@@ -47,6 +52,7 @@ file = "src/setup.rs"
 from = '&["restart", "agent-vault.service"]'
 to = '&["start", "agent-vault.service"]'
 test = "self_install_and_systemd"
+target = "unix"
 
 [[mutation]]
 name = "an installer without --from is treated as able to upgrade itself"
@@ -54,6 +60,7 @@ file = "src/commands.rs"
 from = "contains_bytes(bytes, marker_js) || contains_bytes(bytes, marker_rs)"
 to = "true"
 test = "self_install_and_systemd"
+target = "unix"
 
 [[mutation]]
 name = "CLI accepts secret-bearing command-line flags"
@@ -180,35 +187,39 @@ test = "bridge_resends_only_the_refused_call"
 [[mutation]]
 name = "the env file writer opens an existing file instead of refusing it"
 file = "src/files.rs"
-from = '''        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)'''
-to = '''        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)'''
+from = '''            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)'''
+to = '''            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(mode)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)'''
 test = "env_file_refuses_an_existing_path"
+target = "unix"
 
 [[mutation]]
 name = "the env file mode is left to the umask"
 file = "src/files.rs"
-from = '''    perms.set_mode(mode);
-    file.set_permissions(perms)?;'''
-to = "    let _ = perms;"
+from = '''        let mut perms = file.metadata()?.permissions();
+        perms.set_mode(mode);
+        file.set_permissions(perms)?;'''
+to = '''        let _ = file.metadata()?;'''
 test = "write_all_mode_restores_0600_under_umask_0377"
+target = "unix"
 
 [[mutation]]
 name = "force replaces a symlink or someone else's file"
 file = "src/files.rs"
-from = "            if !st.file_type().is_file() || st.uid() != euid() {"
-to = "            if false && (!st.file_type().is_file() || st.uid() != euid()) {"
+from = "                if !st.file_type().is_file() || st.uid() != euid() {"
+to = "                if false && (!st.file_type().is_file() || st.uid() != euid()) {"
 test = "force_refuses_a_symlink"
+target = "unix"
 
 [[mutation]]
 name = "env and exec write whatever the batch answered, unchecked"
@@ -231,12 +242,21 @@ test = "a_batch_value_that_is_not_a_placeholder_is_refused"
 [[mutation]]
 name = "an appended file keeps whatever mode it had"
 file = "src/files.rs"
-from = '''    let mut perms = file.metadata()?.permissions();
-    perms.set_mode(0o600);
-    file.set_permissions(perms)?;
+from = '''    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = file.metadata()?.permissions();
+        perms.set_mode(0o600);
+        file.set_permissions(perms)?;
+    }
+    #[cfg(windows)]
+    {
+        av_store::platform::set_file_private(path)?;
+    }
     let text = if line.ends_with'''
 to = '''    let text = if line.ends_with'''
 test = "append_tightens_the_mode_to_0600"
+target = "unix"
 
 [[mutation]]
 name = "the final check accepts a placeholder for another session"
@@ -321,6 +341,7 @@ file = "src/watch.rs"
 from = '''        "display notification (item 1 of argv) with title \"agent-vault\"",'''
 to = '''        "display notification \"${text}\" with title \"agent-vault\"",'''
 test = "notify_script_passes_text_as_argv"
+target = "unix"
 
 [[mutation]]
 name = "CLI watch omits notification control-character stripping"
@@ -451,23 +472,17 @@ test = "session_narrow_refuses_uses_before_the_daemon"
 [[mutation]]
 name = "CLI appendLineExclusive opens a planted fifo without O_NONBLOCK and hangs"
 file = "src/files.rs"
-from = '''    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| {
-            if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {'''
-to = '''    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| {
-            if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {'''
+from = '''    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ao.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }'''
+to = '''    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ao.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }'''
 test = "append_refuses_a_fifo_without_hanging"
+target = "unix"
 
 [[mutation]]
 name = "CLI appendLineExclusive lets a fifo's ENXIO through as an unclassified error"
@@ -475,6 +490,7 @@ file = "src/files.rs"
 from = "            if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {"
 to = "            if os_eq(&e, libc::ELOOP) {"
 test = "append_refuses_a_fifo_without_hanging"
+target = "unix"
 
 [[mutation]]
 name = "CLI session show reads --markdown=yes as an ordinary display flag"
@@ -614,6 +630,7 @@ from = '''    let source = canonical_prefix(source);
 to = '''    let source = source.to_path_buf();
     let app = app.to_path_buf();'''
 test = "probe_self_install_guard_survives_a_symlinked_prefix"
+target = "unix"
 
 [[mutation]]
 name = "the systemd unit drops the core dump limit"
@@ -621,6 +638,7 @@ file = "src/setup.rs"
 from = "LimitCORE=0\\n\\"
 to = "LimitCORE=1\\n\\"
 test = "probe_service_units_keep_the_js_hardening"
+target = "unix"
 
 [[mutation]]
 name = "upgrade skips the root-owned installer because it lives in app"
@@ -628,6 +646,7 @@ file = "src/commands.rs"
 from = "        if installer_supports_from(&bytes) {"
 to = "        if installer_supports_from(&bytes) && !installer_runs_inside_app(root_owned) {"
 test = "upgrade_print_only_names_an_installer_and_source_install_app_accepts"
+target = "unix"
 
 [[mutation]]
 name = "upgrade bootstraps with the debug installer beside the CLI"
@@ -672,6 +691,7 @@ to = '''    let hint = if running_inside {
         "Run the installer from your checkout, not the installed copy."
     } else if from_passed {'''
 test = "probe_from_that_names_the_installed_app"
+target = "unix"
 
 [[mutation]]
 name = "an installer inside app is refused even when --from is a checkout"
@@ -679,6 +699,7 @@ file = "src/setup.rs"
 from = "    inside && !from_passed"
 to = "    inside"
 test = "probe_installed_setup_with_from_outside_app_is_not_a_self_install"
+target = "unix"
 
 [[mutation]]
 name = "--from that names the app is described as running the installed copy"
@@ -686,6 +707,7 @@ file = "src/setup.rs"
 from = '"--from names the installed app; point it at your checkout."'
 to = '"Run the installer from your checkout, not the installed copy."'
 test = "probe_from_that_names_the_installed_app"
+target = "unix"
 
 [[mutation]]
 name = "a dry run does not notice that the release daemon is missing"
@@ -693,6 +715,7 @@ file = "src/setup.rs"
 from = "    require_release_daemon(&source)?;"
 to = "    let _ = &source;"
 test = "probe_dry_run_rejects_a_missing_release_before_any_plan"
+target = "unix"
 
 [[mutation]]
 name = "save_state runs before the service file is recorded"
@@ -702,6 +725,7 @@ from = """    install_service(ctx, &enrolled, &mut state)?;
 to = """    save_state(ctx, &mut state)?;
     install_service(ctx, &enrolled, &mut state)?;"""
 test = "install_dry_run_records_and_saves_state"
+target = "unix"
 
 [[mutation]]
 name = "install_app copies the rust bins from the app it is about to replace"
@@ -709,6 +733,7 @@ file = "src/setup.rs"
 from = "        copy_rust_bins(&source, &app)?;"
 to = "        copy_rust_bins(&app, &app)?;"
 test = "probe_install_app_copies_rust_bins_from_the_source_checkout"
+target = "unix"
 
 [[mutation]]
 name = "a debug installer does not say it will install the release binaries"
@@ -716,6 +741,7 @@ file = "src/setup.rs"
 from = "    if exe_is_checkout_debug_installer(&exe, checkout) {"
 to = "    if false && exe_is_checkout_debug_installer(&exe, checkout) {"
 test = "probe_debug_installer_warns_it_is_not_the_release_binary"
+target = "unix"
 
 [[mutation]]
 name = "install checks --port only after the tree exists"
@@ -723,6 +749,7 @@ file = "src/setup.rs"
 from = "    service_port(value(&ctx.args, \"port\"))?;"
 to = "    let _ = value(&ctx.args, \"port\");"
 test = "probe_install_rejects_a_bad_port_before_any_change"
+target = "unix"
 
 [[mutation]]
 name = "install returns without saving state.json"
@@ -730,6 +757,7 @@ file = "src/setup.rs"
 from = "    save_state(ctx, &mut state)?;"
 to = "    let _ = (&ctx, &state);"
 test = "install_dry_run_records_and_saves_state"
+target = "unix"
 
 # Release-directory installs (a download or a Homebrew keg).
 
@@ -739,6 +767,7 @@ file = "src/setup.rs"
 from = "    let real = exe.canonicalize().ok()?;"
 to = "    let real = exe.to_path_buf();"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "any directory counts as a release directory"
@@ -746,6 +775,7 @@ file = "src/setup.rs"
 from = '''    dir.join("agent-vault-daemon").exists() && dir.join("agent-vault-setup").exists()'''
 to = "    true"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "a release directory beside the CLI wins over the checkout it runs in"
@@ -757,6 +787,7 @@ to = '''        if false && crate::setup::is_checkout(dir) {
             return checkout;
         }'''
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "-h is not help"
@@ -806,6 +837,7 @@ file = "src/commands.rs"
 from = "        if !in_checkout && !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 to = "        if checkout.is_err() && !in_checkout && !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "a debug build inside a checkout is installed as a release"
@@ -813,6 +845,7 @@ file = "src/commands.rs"
 from = "        if !in_checkout && !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 to = "        if !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 # Touch ID in the companion: the CLI's two companion modes, 2026-11-23.
 
@@ -846,6 +879,7 @@ file = "src/mac_apps.rs"
 from = '    if av_core::canon::sha256(bytes) != expected {'
 to = '    if av_core::canon::sha256(bytes) != expected && false {'
 test = "mac_apps::tests::a_download_is_installed_only_if_its_checksum_is_listed_for_it"
+target = "unix"
 
 [[mutation]]
 name = "companion install reads another file's line in SHA256SUMS"
@@ -853,6 +887,7 @@ file = "src/mac_apps.rs"
 from = "        if file.strip_prefix('*').unwrap_or(file) != name {"
 to = "        if !file.ends_with(name) {"
 test = "mac_apps::tests::sha256sums_gives_the_digest_of_exactly_that_file"
+target = "unix"
 
 [[mutation]]
 name = "companion install takes a .dmg listed twice in SHA256SUMS"
@@ -860,6 +895,7 @@ file = "src/mac_apps.rs"
 from = '        if found.is_some() || !plain {'
 to = '        if !plain {'
 test = "mac_apps::tests::sha256sums_gives_the_digest_of_exactly_that_file"
+target = "unix"
 
 [[mutation]]
 name = "companion install takes an app with another bundle id"
@@ -867,6 +903,7 @@ file = "src/mac_apps.rs"
 from = '    if info.id != p.bundle_id {'
 to = '    if info.id.is_empty() {'
 test = "mac_apps::tests::only_the_companion_at_this_version_is_installed"
+target = "unix"
 
 [[mutation]]
 name = "companion install takes an app of another version"
@@ -874,6 +911,7 @@ file = "src/mac_apps.rs"
 from = '    if info.version != version {'
 to = '    if info.version.is_empty() {'
 test = "mac_apps::tests::only_the_companion_at_this_version_is_installed"
+target = "unix"
 
 [[mutation]]
 name = "companion upgrade replaces a newer app with an older one"
@@ -881,6 +919,7 @@ file = "src/mac_apps.rs"
 from = '        (Some(a), Some(b)) => a > b,'
 to = '        (Some(_), Some(_)) => false,'
 test = "mac_apps::tests::upgrade_never_goes_back_a_version"
+target = "unix"
 
 [[mutation]]
 name = "a failed companion swap loses the installed app"
@@ -888,6 +927,7 @@ file = "src/mac_apps.rs"
 from = '        let _ = fs::rename(&old, dest);'
 to = ''
 test = "mac_apps::tests::a_failed_swap_puts_the_installed_copy_back"
+target = "unix"
 
 [[mutation]]
 name = "companion install quits a companion running from another path"
@@ -895,6 +935,7 @@ file = "src/mac_apps.rs"
 from = '        if r"\.^$|?*+()[]{}".contains(c) {'
 to = '        if false {'
 test = "mac_apps::tests::only_the_copy_being_replaced_is_quit"
+target = "unix"
 
 [[mutation]]
 name = "companion install skips the checksum"
@@ -902,6 +943,7 @@ file = "src/mac_apps.rs"
 from = '    check_download(&read_capped(dmg, p.max_dmg)?, sums_text, &name)?;'
 to = '    let _ = (read_capped(dmg, p.max_dmg)?, sums_text);'
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install ignores a failed provenance check"
@@ -909,6 +951,7 @@ file = "src/mac_apps.rs"
 from = '    if built_here == Some(false) {'
 to = '    if built_here == Some(false) && false {'
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install skips the app's id and version"
@@ -916,6 +959,7 @@ file = "src/mac_apps.rs"
 from = '    check_app(p, &info, VERSION)?;'
 to = '    let _ = &info;'
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install skips the app's code signature"
@@ -925,6 +969,7 @@ from = '''    if !run_quiet(
 to = '''    if false && !run_quiet(
         "/usr/bin/codesign",'''
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install keeps a copy macOS will not open"
@@ -932,6 +977,7 @@ file = "src/mac_apps.rs"
 from = '        Some(v) if v == ours && !marked => Plan::Keep,'
 to = '        Some(v) if v == ours => Plan::Keep,'
 test = "mac_apps::tests::a_copy_macos_would_block_is_replaced_but_never_with_an_older_one"
+target = "unix"
 
 [[mutation]]
 name = "browser upgrade quits an open browser"
@@ -941,6 +987,7 @@ from = '''        if !p.quit_to_replace {
         }'''
 to = ''
 test = "mac_apps::tests::an_open_browser_is_not_replaced"
+target = "unix"
 
 [[mutation]]
 name = "browser install reads Chromium's version as the release"
@@ -948,6 +995,7 @@ file = "src/mac_apps.rs"
 from = '        version: key(p.release_key)?,'
 to = '        version: key("CFBundleShortVersionString")?,'
 test = "mac_apps::tests::a_browser_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install does not see the quarantine mark"
@@ -957,3 +1005,68 @@ from = '''            "-p".as_ref(),
 to = '''            "-p".as_ref(),
             "com.apple.quarantine-not".as_ref(),'''
 test = "mac_apps::tests::the_quarantine_mark_is_seen"
+target = "unix"
+
+[[mutation]]
+name = "the Windows installer trusts a planted directory"
+file = "src/setup.rs"
+from = '''Ok(_) => Err(Die::msg(format!(
+            "refusing an untrusted existing directory at {}",
+            path.display()
+        ))),'''
+to = '''Ok(_) => Ok(true),'''
+test = "an_untrusted_existing_install_directory_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "the Windows install directory admits authenticated writers"
+file = "src/setup.rs"
+from = '''(A;OICI;0x1200a9;;;BU)";'''
+to = '''(A;OICI;FA;;;BU)";'''
+test = "installed_directories_have_protected_admin_owned_acls"
+target = "windows"
+
+[[mutation]]
+name = "the Windows system vault admits authenticated users"
+file = "src/setup.rs"
+from = '''format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})")'''
+to = '''format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})(A;OICI;FA;;;AU)")'''
+test = "installed_directories_have_protected_admin_owned_acls"
+target = "windows"
+
+[[mutation]]
+name = "doctor accepts the Windows vault with a public DACL"
+file = "src/commands.rs"
+from = '''av_store::mlock::winacl::dacl_is_private(path).unwrap_or(false)'''
+to = '''av_store::mlock::winacl::dacl_is_private(path).unwrap_or(false) || path.is_dir()'''
+test = "doctor_rejects_a_public_vault_dacl"
+target = "windows"
+
+[[mutation]]
+name = "the Windows CLI permits a junction as a new local file"
+file = "src/files.rs"
+from = '''fn is_windows_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m))'''
+to = '''fn is_windows_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m) && !path.exists())'''
+test = "a_local_write_refuses_a_junction"
+target = "windows"
+
+[[mutation]]
+name = "trust any owner for a retained Windows install"
+file = "src/setup.rs"
+from = '''if !owner(path)?
+                .as_deref()
+                .is_some_and(|sid| trusted_owners.contains(&sid))
+            {'''
+to = 'if owner(path)?.is_none() {'
+test = "retained_directories_require_both_a_trusted_owner_and_exact_access"
+target = "windows"
+
+[[mutation]]
+name = "trust any DACL for a retained Windows install"
+file = "src/setup.rs"
+from = 'if !dacl_matches_aces(path, aces)? {'
+to = 'if !dacl_matches_aces(path, aces)? && aces.len() > 3 {'
+test = "retained_directories_require_both_a_trusted_owner_and_exact_access"
+target = "windows"

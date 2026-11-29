@@ -169,9 +169,20 @@ pub fn js_daemon_running(dir: &Path) -> bool {
 /// [`js_daemon_running`] with an explicit `AV_RUN_DIR`, so a test can name a
 /// socket without changing the process environment.
 pub fn js_daemon_running_with(dir: &Path, av_run_dir: Option<&OsStr>) -> bool {
-    daemon_socket_candidates(dir, av_run_dir)
+    #[cfg(unix)]
+    return daemon_socket_candidates(dir, av_run_dir)
         .iter()
-        .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
+        .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
+    #[cfg(windows)]
+    {
+        // Legacy releases had no Windows transport. A live Rust daemon on
+        // the control pipe can still be using the target of a migration.
+        let _ = (dir, av_run_dir);
+        let pipe = std::env::var_os("AV_PIPE")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| r"\\.\pipe\agent-vault".into());
+        crate::mlock::winacl::control_pipe_exists(&pipe)
+    }
 }
 
 /// Every control socket a migrate of `dir` must treat as the live daemon.
@@ -594,11 +605,7 @@ pub fn migrate(
     let conn = if opts.dry_run {
         crate::db::open_in_memory().map_err(Error::from)?
     } else {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(to)
-            .map_err(Error::from)?;
+        crate::platform::create_dir_private(to).map_err(Error::from)?;
         // A device key already at the target must be this vault's.
         let target_key = to.join(DEVICE_KEY_FILE);
         if target_key.exists() {
@@ -677,9 +684,12 @@ pub fn migrate(
         if !target_key.exists() {
             audit::write_file_0600_atomic(&target_key, legacy.device_key.expose(), true)?;
         }
-        std::fs::File::open(&temp_path)
-            .and_then(|f| f.sync_all())
-            .map_err(Error::from)?;
+        #[cfg(unix)]
+        let temp = std::fs::File::open(&temp_path);
+        // FlushFileBuffers requires a handle opened for writing.
+        #[cfg(windows)]
+        let temp = std::fs::OpenOptions::new().write(true).open(&temp_path);
+        temp.and_then(|f| f.sync_all()).map_err(Error::from)?;
         let final_path = to.join(VAULT_DB_FILE);
         #[cfg(test)]
         if test_hook::STOP_BEFORE_RENAME.with(std::cell::Cell::get) {
@@ -703,8 +713,6 @@ pub fn migrate(
         legacy_files: removable_legacy_files(&legacy.files, &opts.to),
     })
 }
-
-use std::os::unix::fs::DirBuilderExt as _;
 
 /// Whether `path` is a finished `vault.db` that a migration wrote: it opens
 /// read-only, passes `quick_check`, has this build's schema, and its audit
@@ -775,7 +783,19 @@ impl TempDirGuard {
         let mut r = [0u8; 8];
         crypto::fill_random(&mut r).map_err(|_| std::io::Error::other("random source failed"))?;
         let p = std::env::temp_dir().join(format!("av-migrate-{}", crypto::hex(&r)));
-        std::fs::DirBuilder::new().mode(0o700).create(&p)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&p)?;
+        }
+        #[cfg(windows)]
+        {
+            let sid = crate::mlock::winacl::current_user_sid()?;
+            crate::mlock::winacl::create_secured_dir(
+                &p,
+                &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})"),
+            )?;
+        }
         Ok(TempDirGuard(p))
     }
 }

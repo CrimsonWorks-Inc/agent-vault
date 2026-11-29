@@ -80,7 +80,14 @@ async fn control_method(
     path: &str,
     body: Value,
 ) -> (u16, Value) {
+    #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    #[cfg(windows)]
+    let stream = av_daemon::peercred::connect_pipe_async(
+        &av_daemon::peercred::pipe_for_path(socket),
+        &av_daemon::peercred::current_user_sid().unwrap(),
+    )
+    .unwrap();
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
@@ -153,7 +160,7 @@ impl Fixture {
         kind: &'static str,
         host: &'static str,
     ) -> Self {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
         let shared = Shared::new(vault);
         let up = Arc::new(RecordingUpstream::default());
@@ -5836,7 +5843,7 @@ mod ported_common;
 async fn placeholder_only_authentication_touches_session_only_after_checksum_verification() {
     use av_store::vault::{CreateGrantOptions, IssueOptions, NewCredential};
     for forged in [true, false] {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
         let cred = vault
             .add_credential(NewCredential {
@@ -5982,7 +5989,7 @@ impl SeededGateway {
     ) -> Self {
         use av_core::secret::ExposeSecret;
         use av_store::vault::{CreateGrantOptions, IssueOptions, NewCredential};
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
         let credential = vault
             .add_credential(NewCredential {
@@ -7039,7 +7046,7 @@ fn panic_failure_fixture() -> (
     av_daemon::pipeline::Pipeline,
     String,
 ) {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     vault
         .add_credential(av_store::vault::NewCredential {
@@ -9630,7 +9637,7 @@ async fn check_invariant_sequence(shapes: &[InvariantShape]) {
             socket.write_all(reply.as_bytes()).await.unwrap();
         }
     });
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     let mut granted = None;
     for (slug, host, field, value, site) in [
@@ -12052,6 +12059,7 @@ async fn control_mcp_status_shows_lifetimes_but_only_human_pending_views_receive
     .expect("MCP preview separation timed out");
 }
 
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn control_gate_human_window_approves_but_agent_cannot_bind_or_replace_certificate_and_socket_is_private(
 ) {
@@ -12636,6 +12644,7 @@ impl rustls::client::danger::ServerCertVerifier for ExactManagedCertificate {
             .supported_schemes()
     }
 }
+#[cfg(unix)] // Used by the Unix filesystem security fixtures.
 async fn c18_tls_json(
     f: &Fixture,
     port: u16,
@@ -12699,6 +12708,7 @@ async fn c18_tls_json(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn control_c18_real_tls_and_direct_tools_refuse_infinite_remote_peeks_without_mutation() {
     tokio::time::timeout(std::time::Duration::from_secs(45),async {
@@ -12729,9 +12739,15 @@ impl Drop for NotifyWatch {
 }
 impl NotifyWatch {
     async fn open(f: &Fixture, headers: Vec<(String, String)>) -> Self {
-        let stream = tokio::net::UnixStream::connect(f._dir.path().join("control.sock"))
-            .await
-            .unwrap();
+        let socket = f._dir.path().join("control.sock");
+        #[cfg(unix)]
+        let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        #[cfg(windows)]
+        let stream = av_daemon::peercred::connect_pipe_async(
+            &av_daemon::peercred::pipe_for_path(&socket),
+            &av_daemon::peercred::current_user_sid().unwrap(),
+        )
+        .unwrap();
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
@@ -13413,7 +13429,7 @@ async fn approval_verdict_nonbooleans_never_settle_even_with_window_or_matching_
 
 async fn mcp_real_http_fixture(port: u16) -> Fixture {
     use av_core::secret::ExposeSecret;
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     let cred = vault
         .add_credential(av_store::vault::NewCredential {
@@ -13673,6 +13689,7 @@ async fn session_requests_started_locked_reacquires_audit_on_every_unlock() {
     .expect("session request locked start audit timed out");
 }
 
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn notify_disconnect_monitor_preserves_two_control_requests_on_one_keep_alive_socket() {
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
@@ -13717,6 +13734,7 @@ async fn notify_disconnect_monitor_preserves_two_control_requests_on_one_keep_al
     .expect("control keep-alive requests timed out");
 }
 
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn notify_disconnect_monitor_preserves_stream_when_another_request_is_already_pipelined() {
     tokio::time::timeout(std::time::Duration::from_secs(20),async {
@@ -13729,6 +13747,7 @@ async fn notify_disconnect_monitor_preserves_stream_when_another_request_is_alre
     }).await.expect("notify pipelining timed out");
 }
 
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn session_request_client_collection_records_only_approval_once_in_private_temp_state() {
     tokio::time::timeout(std::time::Duration::from_secs(30),async {
@@ -19377,7 +19396,7 @@ async fn fix_remote_carriers_real_upstream_listener_refusals_and_shorter_session
 fn fix_factor_factory_refuses_prf_only_before_writing_and_keeps_passphrase_and_none_controls() {
     use av_store::model::FactorClass;
     use av_store::vault::{CreateOptions, Vault};
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("refused");
     let e = Vault::create(
         &target,
@@ -20049,9 +20068,8 @@ struct UiContractFixture {
 }
 impl UiContractFixture {
     async fn new(idle_ms: u64) -> Self {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("stub.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let replies: Arc<Mutex<std::collections::HashMap<String, (u16, Value)>>> = Arc::default();
         let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let queries: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
@@ -20061,112 +20079,92 @@ impl UiContractFixture {
         let responses = replies.clone();
         let observed = calls.clone();
         let counter = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-        let peer = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let dynamic_audit = dynamic_audit.clone();
-                let captured_queries = captured_queries.clone();
-                let responses = responses.clone();
-                let observed = observed.clone();
-                let counter = counter.clone();
-                tokio::spawn(async move {
-                    let svc = hyper::service::service_fn(
-                        move |req: hyper::Request<hyper::body::Incoming>| {
-                            let dynamic_audit = dynamic_audit.clone();
-                            let captured_queries = captured_queries.clone();
-                            let responses = responses.clone();
-                            let observed = observed.clone();
-                            let counter = counter.clone();
-                            async move {
-                                use base64::Engine;
-                                let key = format!("{} {}", req.method(), req.uri().path());
-                                let query: std::collections::HashMap<String, String> =
-                                    url::form_urlencoded::parse(
-                                        req.uri().query().unwrap_or("").as_bytes(),
-                                    )
-                                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                                    .collect();
-                                let full_key = format!("{key}?{}", req.uri().query().unwrap_or(""));
-                                captured_queries
-                                    .lock()
-                                    .unwrap()
-                                    .push((key.clone(), req.uri().query().unwrap_or("").into()));
-                                let bytes = req.into_body().collect().await.unwrap().to_bytes();
-                                let body =
-                                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-                                let (status, value) = if key == "GET /v1/presence" {
-                                    (200, {
-                                        let mut v = fix_presence_record(42);
-                                        v["enrolledAt"] = json!("2026-10-27T00:00:00Z");
-                                        v
-                                    })
-                                } else if key == "POST /v1/presence/challenge" {
-                                    let n =
-                                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                    (
-                                        200,
-                                        json!({"challengeId":format!("fixture-challenge-{n}"),"challenge":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([n as u8;32]),"allowCredentials":[{"id":fix_presence_record(42)["credentialId"],"type":"public-key"}],"rpId":"localhost"}),
-                                    )
-                                } else if key == "GET /v1/audit"
-                                    && dynamic_audit.lock().unwrap().is_some()
-                                {
-                                    let locked = dynamic_audit.lock().unwrap();
-                                    let rows = locked.as_ref().unwrap();
-                                    let before =
-                                        query.get("before").and_then(|s| s.parse::<u64>().ok());
-                                    let after =
-                                        query.get("after").and_then(|s| s.parse::<u64>().ok());
-                                    let limit = query
-                                        .get("limit")
-                                        .and_then(|s| s.parse::<usize>().ok())
-                                        .unwrap_or(30);
-                                    let mut found: Vec<Value> = rows
-                                        .iter()
-                                        .filter(|r| {
-                                            before.is_none_or(|b| r["seq"].as_u64().unwrap() < b)
-                                                && after
-                                                    .is_none_or(|a| r["seq"].as_u64().unwrap() > a)
-                                                && query.get("kind").is_none_or(|k| {
-                                                    r["kind"] == *k
-                                                        || r["kind"]
-                                                            .as_str()
-                                                            .unwrap()
-                                                            .starts_with(&format!("{k}."))
-                                                })
-                                        })
-                                        .cloned()
-                                        .collect();
-                                    if after.is_some() {
-                                        found.truncate(limit);
-                                    } else if found.len() > limit {
-                                        found.drain(..found.len() - limit);
-                                    }
-                                    (200, json!(found))
-                                } else {
-                                    observed.lock().unwrap().push((key.clone(), body));
-                                    let map = responses.lock().unwrap();
-                                    map.get(&full_key)
-                                        .or_else(|| map.get(&key))
-                                        .cloned()
-                                        .unwrap_or((200, json!({"ok":true})))
-                                };
-                                Ok::<_, std::convert::Infallible>(
-                                    hyper::Response::builder()
-                                        .status(status)
-                                        .header("content-type", "application/json")
-                                        .body(Full::new(Bytes::from(
-                                            serde_json::to_vec(&value).unwrap(),
-                                        )))
-                                        .unwrap(),
-                                )
-                            }
-                        },
-                    );
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await;
-                });
+        let handler = move |req: av_daemon::server::Incoming| {
+            let dynamic_audit = dynamic_audit.clone();
+            let captured_queries = captured_queries.clone();
+            let responses = responses.clone();
+            let observed = observed.clone();
+            let counter = counter.clone();
+            async move {
+                use base64::Engine;
+                let target: hyper::Uri = req.target.parse().unwrap();
+                let key = format!("{} {}", req.method, target.path());
+                let query: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(target.query().unwrap_or("").as_bytes())
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect();
+                let full_key = format!("{key}?{}", target.query().unwrap_or(""));
+                captured_queries
+                    .lock()
+                    .unwrap()
+                    .push((key.clone(), target.query().unwrap_or("").into()));
+                let body = serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null);
+                let (status, value) = if key == "GET /v1/presence" {
+                    (200, {
+                        let mut v = fix_presence_record(42);
+                        v["enrolledAt"] = json!("2026-10-27T00:00:00Z");
+                        v
+                    })
+                } else if key == "POST /v1/presence/challenge" {
+                    let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        200,
+                        json!({"challengeId":format!("fixture-challenge-{n}"),"challenge":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([n as u8;32]),"allowCredentials":[{"id":fix_presence_record(42)["credentialId"],"type":"public-key"}],"rpId":"localhost"}),
+                    )
+                } else if key == "GET /v1/audit" && dynamic_audit.lock().unwrap().is_some() {
+                    let locked = dynamic_audit.lock().unwrap();
+                    let rows = locked.as_ref().unwrap();
+                    let before = query.get("before").and_then(|s| s.parse::<u64>().ok());
+                    let after = query.get("after").and_then(|s| s.parse::<u64>().ok());
+                    let limit = query
+                        .get("limit")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(30);
+                    let mut found: Vec<Value> = rows
+                        .iter()
+                        .filter(|r| {
+                            before.is_none_or(|b| r["seq"].as_u64().unwrap() < b)
+                                && after.is_none_or(|a| r["seq"].as_u64().unwrap() > a)
+                                && query.get("kind").is_none_or(|k| {
+                                    r["kind"] == *k
+                                        || r["kind"].as_str().unwrap().starts_with(&format!("{k}."))
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    if after.is_some() {
+                        found.truncate(limit);
+                    } else if found.len() > limit {
+                        found.drain(..found.len() - limit);
+                    }
+                    (200, json!(found))
+                } else {
+                    observed.lock().unwrap().push((key.clone(), body));
+                    let map = responses.lock().unwrap();
+                    map.get(&full_key)
+                        .or_else(|| map.get(&key))
+                        .cloned()
+                        .unwrap_or((200, json!({"ok":true})))
+                };
+
+                av_daemon::http::json_compact(status, &value)
             }
-        });
+        };
+        #[cfg(unix)]
+        let peer = {
+            let listener = av_daemon::listen::bind_unix(&socket).unwrap();
+            tokio::spawn(av_daemon::listen::serve_unix(listener, None, handler))
+        };
+        #[cfg(windows)]
+        let peer = {
+            let name = av_daemon::peercred::pipe_for_path(&socket);
+            let sid = av_daemon::peercred::current_user_sid().unwrap();
+            let sids = vec![sid.clone()];
+            let listener = av_daemon::listen::bind_pipe(&name, &sids).unwrap();
+            tokio::spawn(av_daemon::listen::serve_pipe(
+                listener, name, sids, sid, handler,
+            ))
+        };
         let dist = dir.path().join("dist");
         std::fs::create_dir(&dist).unwrap();
         std::fs::write(
@@ -20624,6 +20622,7 @@ async fn serving_refuses_network_control_database_atomically_audits_and_allows_o
     .await
     .unwrap();
 }
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn serving_control_socket_is_private_and_default_gateway_has_no_tcp_control_surface() {
     use std::os::unix::fs::PermissionsExt;
@@ -20822,10 +20821,11 @@ async fn signed_placeholder_issue_cannot_borrow_a_narrow_session_signature_but_t
  let w=WidenFixture::new().await;let fields=json!({"cred":"demo","methods":["GET"],"paths":["/only"]});let proof=w.proof("session.create",&fields).await;let before=w.f.shared.run(|c|c.vault.list_placeholders(None).unwrap().len()).await.unwrap();let(s,v)=w.ctl("POST","/v1/placeholders",json!({"cred":"demo","methods":["GET"],"paths":["/only"],"op":"session.create","presence":proof})).await;assert_ne!(s,200,"{v}");assert!(v["placeholder"].is_null());assert_eq!(w.f.shared.run(|c|c.vault.list_placeholders(None).unwrap().len()).await.unwrap(),before);let b=json!({"cred":"demo"});let proof=w.proof("placeholder.issue",&b).await;let(s,v)=w.ctl("POST","/v1/placeholders",json!({"cred":"demo","presence":proof})).await;assert_eq!(s,200,"{v}");assert!(v["placeholder"].as_str().unwrap().starts_with("av1."));assert_eq!(w.f.send("GET","/ordinary",vec![("authorization".into(),format!("Bearer {}",w.f.ph))],None).await.status,200);w.stop().await;
  }).await.unwrap();
 }
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[test]
 fn serving_new_vault_directory_is_private_before_any_daemon_runs() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     assert_eq!(
@@ -21110,6 +21110,7 @@ async fn ui_claiming_http_guards_metadata_and_docs_have_ordinary_read_controls_w
  for(method,path,b)in [("POST","lock",json!({})),("POST","credentials",json!({"slug":"x","kind":"http","value":"fake"})),("POST","sessions",json!({"cred":"demo"})),("DELETE","credentials?slug=demo",json!({})),("POST","pending/decide-many",json!({"decisions":[{"id":"sr_x","kind":"session","granted":true}]}))]{let(s,v)=w.api(method,path,b).await;assert_eq!(s,412,"{path}: {v}");assert!(v["error"].as_str().unwrap().contains("no authenticator"));}assert!(w.api("POST","lock",json!({"presence":{"challengeId":"made-up","credentialId":"made-up","authenticatorData":"AA","clientDataJSON":"e30","signature":"AA"}})).await.0>=400);assert_eq!(w.api("GET","credentials",json!({})).await.0,200);w.stop().await;
  }).await.unwrap();
 }
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn ui_enrollment_gates_every_mutation_exactly_once_and_created_sessions_reach_private_local_state(
 ) {
@@ -21120,8 +21121,11 @@ async fn ui_enrollment_gates_every_mutation_exactly_once_and_created_sessions_re
  let decisions=json!([{"id":"sr_b","kind":"session","granted":true},{"id":"sr_a","kind":"request","granted":false}]);let op=av_daemon::util::operation_for("pending.decide_many",&json!({"decisions":decisions})).unwrap();assert_eq!(op["op"],"pending.decide_many");assert_eq!(op["decisions"],decisions);assert_eq!(op["decisions"][0]["id"],"sr_b");w.stop().await;
  }).await.unwrap();
 }
+#[cfg(unix)] // Used by the Unix filesystem security fixtures.
 const DIST_INDEX:&str="<!doctype html><html><head><meta charset=\"utf-8\"><title>agent-vault</title><script type=\"module\" src=\"/assets/index-Ab12Cd.js\"></script><link rel=\"stylesheet\" href=\"/assets/index-Ef34Gh.css\"></head><body><div id=\"root\"></div></body></html>";
+#[cfg(unix)] // Used by the Unix filesystem security fixtures.
 const DIST_OUTSIDE: &str = "OUTSIDE-THE-DIST-fake-0f9e8d7c";
+#[cfg(unix)] // Used by the Unix filesystem security fixtures.
 fn build_dist(at: &std::path::Path) {
     std::fs::create_dir_all(at.join("assets/nested")).unwrap();
     std::fs::write(at.join("index.html"), DIST_INDEX).unwrap();
@@ -21208,12 +21212,13 @@ fn header<'a>(h: &'a [(String, String)], key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing header {key}: {h:?}"))
         .1
 }
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn dist_serving_exact_bytes_headers_cookie_guard_raw_path_refusals_and_startup_memory_snapshot(
 ) {
     use av_daemon::ui::server::{UiServer, UiServerOptions, STRICT_CSP};
     tokio::time::timeout(std::time::Duration::from_secs(45),async{
- assert_eq!(STRICT_CSP,"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");let dir=tempfile::tempdir_in("/tmp").unwrap();let dist=dir.path().join("dist");build_dist(&dist);std::fs::write(dir.path().join("secret.js"),DIST_OUTSIDE).unwrap();std::os::unix::fs::symlink(dir.path().join("secret.js"),dist.join("assets/linked-Qq11.js")).unwrap();let expected=av_daemon::ui::server::load_dist(&dist).unwrap().unwrap();assert_eq!(expected.assets.len(),4);let ui=UiServer::start(&dir.path().join("unused.sock"),UiServerOptions{port:0,dist_dir:Some(dist.clone()),..Default::default()}).await.unwrap();let launch=url::Url::parse(&ui.url()).unwrap();let claim=format!("{}?{}",launch.path(),launch.query().unwrap());let(s,h,_)=raw_ui(ui.bound_port(),&claim,"GET",None).await;assert_eq!(s,302);let cookie=header(&h,"set-cookie").split(';').next().unwrap().to_owned();
+ assert_eq!(STRICT_CSP,"default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");let dir=tempfile::tempdir().unwrap();let dist=dir.path().join("dist");build_dist(&dist);std::fs::write(dir.path().join("secret.js"),DIST_OUTSIDE).unwrap();std::os::unix::fs::symlink(dir.path().join("secret.js"),dist.join("assets/linked-Qq11.js")).unwrap();let expected=av_daemon::ui::server::load_dist(&dist).unwrap().unwrap();assert_eq!(expected.assets.len(),4);let ui=UiServer::start(&dir.path().join("unused.sock"),UiServerOptions{port:0,dist_dir:Some(dist.clone()),..Default::default()}).await.unwrap();let launch=url::Url::parse(&ui.url()).unwrap();let claim=format!("{}?{}",launch.path(),launch.query().unwrap());let(s,h,_)=raw_ui(ui.bound_port(),&claim,"GET",None).await;assert_eq!(s,302);let cookie=header(&h,"set-cookie").split(';').next().unwrap().to_owned();
  for(path,mime,bytes)in std::iter::once(("/".to_owned(),"text/html; charset=utf-8".to_owned(),DIST_INDEX.as_bytes().to_vec())).chain(expected.assets.iter().map(|(name,(mime,bytes))|(format!("/assets/{name}"),mime.clone(),bytes.clone()))){let(s,h,b)=raw_ui(ui.bound_port(),&path,"GET",Some(&cookie)).await;assert_eq!(s,200,"{path}");assert_eq!(b,bytes);assert_eq!(header(&h,"content-type"),mime);assert_eq!(header(&h,"content-security-policy"),STRICT_CSP);assert_eq!(header(&h,"cache-control"),"no-store");assert_eq!(header(&h,"x-content-type-options"),"nosniff");if path=="/"{assert_eq!(header(&h,"referrer-policy"),"no-referrer");}else{assert_eq!(header(&h,"cross-origin-resource-policy"),"same-origin");}}
  for(path,cookie)in [("/",None),("/assets/index-Ab12Cd.js",None),("/assets/index-Ab12Cd.js",Some("av_ui=not-the-session"))]{let(s,h,b)=raw_ui(ui.bound_port(),path,"GET",cookie).await;assert_eq!(s,401);if path=="/"{assert_eq!(header(&h,"content-security-policy"),STRICT_CSP);}assert_eq!(header(&h,"cache-control"),"no-store");let html=String::from_utf8_lossy(&b).to_lowercase();for absent in ["fixture bundle","id=\"root\"","<style","<script"," style="," onclick="]{assert!(!html.contains(absent));}}
  for path in ["/assets/../index.html","/assets/../manifest.json","/assets/../../secret.js","/assets/%2e%2e/index.html","/assets/%2E%2E/manifest.json","/assets/.%2e/index.html","/assets/..%2findex.html","/assets/..%2Fmanifest.json","/assets/%2e%2e%2f%2e%2e%2fsecret.js","/assets/nested%2finner.js","/assets/nested%2Finner.js","/assets/nested/inner.js","/assets/..\\index.html","/assets/nested\\inner.js","/assets/%5c..%5cindex.html","/assets/./index-Ab12Cd.js","/assets//index-Ab12Cd.js","/assets/index-Ab12Cd.js/","/assets/index-Ab12Cd.js%00","/assets/index-Ab12Cd.js%20","/assets/%69ndex-Ab12Cd.js","/assets/","/assets","/index.html","/manifest.json","/page.html","/dist/index.html","/assets/manifest.json","/assets/../","/assets/..","/assets/%2e%2e/","/assets/%2E%2E","/assets/..\\","/assets/../?anything=1","/./","/.","/%2e/","/assets/./../","/assets/nested/../../","//","/%2f","/%5c","/assets/../api/credentials","/x/../assets/index-Ab12Cd.js","/assets/nested/../index-Ab12Cd.js","/api/../api/credentials","//localhost:1/x","//[","/assets/.hidden.js","/assets/.env","/assets/index-Ab12Cd.js.map","/assets/notes.txt","/assets/page.html","/assets/linked-Qq11.js","/assets/nested"]{let(s,_,b)=raw_ui(ui.bound_port(),path,"GET",Some(&cookie)).await;assert_eq!(s,404,"{path}");assert!(!String::from_utf8_lossy(&b).contains(DIST_OUTSIDE));}
@@ -21222,6 +21227,7 @@ async fn dist_serving_exact_bytes_headers_cookie_guard_raw_path_refusals_and_sta
  let(s,h,b)=raw_ui(ui.bound_port(),&claim,"GET",None).await;assert_eq!(s,409);assert_eq!(header(&h,"content-security-policy"),STRICT_CSP);assert_eq!(header(&h,"cache-control"),"no-store");let html=String::from_utf8_lossy(&b).to_lowercase();for bad in ["<style","<script"," style="," onclick="]{assert!(!html.contains(bad));}assert!(!STRICT_CSP.contains("unsafe"));ui.stop().await;
  }).await.unwrap();
 }
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[test]
 fn dist_literal_path_and_load_allowlist_and_shipped_manifest_have_exact_contracts() {
     use av_daemon::ui::server::{embedded_dist, literal_path, load_dist};
@@ -21271,7 +21277,7 @@ fn dist_literal_path_and_load_allowlist_and_shipped_manifest_have_exact_contract
     ] {
         assert!(!literal_path(a, b));
     }
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let dist = dir.path().join("dist");
     build_dist(&dist);
     std::fs::write(dir.path().join("outside.js"), DIST_OUTSIDE).unwrap();
@@ -21314,6 +21320,7 @@ fn dist_literal_path_and_load_allowlist_and_shipped_manifest_have_exact_contract
         }
     }
 }
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test]
 async fn dist_loader_and_server_refuse_symlinked_or_non_directory_roots_assets_and_indexes_and_missing_bundles(
 ) {
@@ -21332,7 +21339,7 @@ async fn dist_loader_and_server_refuse_symlinked_or_non_directory_roots_assets_a
             "missing index",
             "assets only",
         ] {
-            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let dir = tempfile::tempdir().unwrap();
             let dist = dir.path().join("dist");
             std::fs::create_dir(&dist).unwrap();
             let outside = dir.path().join("outside");
@@ -22816,7 +22823,9 @@ fn ui_source_text(at: &std::path::Path) -> String {
 fn ui_docs_catalog_count_and_every_documented_tool_match_the_rust_mcp_catalog() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-    let docs = std::fs::read_to_string(root.join("web/src/components/docs/sections.jsx")).unwrap();
+    let docs = std::fs::read_to_string(root.join("web/src/components/docs/sections.jsx"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let all = ui_source_text(&root.join("web/src"));
     let tools = av_daemon::mcp::tools();
     let mut names = tools

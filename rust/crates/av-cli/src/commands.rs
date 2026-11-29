@@ -2,7 +2,6 @@
 //! function per key. The handlers merged in from `controlCommands` are in
 //! [`crate::control_commands`]. Each returns an [`Outcome`].
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,8 +32,11 @@ use crate::policy_input::{
 };
 use crate::{
     cli_invocation, client_state_path, load_client_state, remember_created, socket_path,
-    using_system, vault_dir, was_bare, CliError, Context, Outcome, SYSTEM_ROOT, SYSTEM_VAULT,
+    using_system, vault_dir, was_bare, CliError, Context, Outcome, SYSTEM_VAULT,
 };
+
+#[cfg(any(unix, test))]
+use crate::SYSTEM_ROOT;
 
 fn err(message: impl Into<String>, exit: Exit) -> CliError {
     CliError {
@@ -92,6 +94,7 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 fn checkout_root() -> Result<PathBuf, CliError> {
     let mut starts = vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))];
     if let Ok(exe) = std::env::current_exe() {
@@ -105,11 +108,13 @@ fn checkout_root() -> Result<PathBuf, CliError> {
 /// What `setup` and `upgrade` install from: the checkout this runs in, or,
 /// outside any checkout, the release directory this CLI came from (a
 /// release download or a Homebrew keg).
+#[cfg(unix)]
 fn install_source() -> Result<PathBuf, CliError> {
     let exe = std::env::current_exe().ok();
     install_source_from(checkout_root(), exe.as_deref())
 }
 
+#[cfg(unix)]
 pub(crate) fn install_source_from(
     checkout: Result<PathBuf, CliError>,
     exe: Option<&Path>,
@@ -138,6 +143,7 @@ pub(crate) fn install_source_from(
 /// same directory), is skipped so a later start can still be a checkout; a
 /// checkout whose own directory is named `app` is not that tree. The error
 /// is only when no start finds a checkout and one of them was the app.
+#[cfg(any(unix, test))]
 pub(crate) fn resolve_checkout_root(starts: &[PathBuf]) -> Result<PathBuf, CliError> {
     let mut saw_installed = false;
     for start in starts {
@@ -170,14 +176,19 @@ pub(crate) fn resolve_checkout_root(starts: &[PathBuf]) -> Result<PathBuf, CliEr
 /// True when `dir` is the installed app, `<SYSTEM_ROOT>/app`. The comparison
 /// is canonical, so the `/var` and `/private/var` spellings match. A checkout
 /// that happens to be named `app` does not.
+#[cfg(any(unix, test))]
 pub(crate) fn is_installed_app(dir: &Path) -> bool {
     crate::setup::canonical_prefix(dir)
         == crate::setup::canonical_prefix(&PathBuf::from(SYSTEM_ROOT).join("app"))
 }
 
+#[cfg(unix)]
 fn setup_bin() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            #[cfg(windows)]
+            let candidate = dir.join("agent-vault-setup.exe");
+            #[cfg(unix)]
             let candidate = dir.join("agent-vault-setup");
             if candidate.is_file() {
                 return candidate;
@@ -469,9 +480,31 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
         }
         return Ok(0);
     }
+    #[cfg(windows)]
+    if !dev {
+        let installer = std::env::current_exe().map_err(|e| err(e.to_string(), Exit::Failure))?;
+        let mut command = format!(
+            "& '{}' system-setup install",
+            installer.display().to_string().replace('\'', "''")
+        );
+        if let Some(port) = port {
+            command.push_str(&format!(" --port {port}"));
+        }
+        if ctx.json {
+            ctx.out(None, &json!({ "mode": "system", "command": command, "installer": installer, "installed": false }));
+        } else {
+            if !print_only {
+                println!("Run this command in an elevated PowerShell:");
+            }
+            println!("{command}");
+        }
+        return Ok(0);
+    }
+    #[cfg(unix)]
     if !dev {
         let installer = setup_bin();
         let checkout = install_source()?;
+        #[cfg(unix)]
         let mut cmd = format!(
             "sudo {} install --from {}",
             installer.display(),
@@ -539,8 +572,13 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
         );
         return Ok(0);
     }
-    std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
+        let _ = av_store::platform::set_dir_private(&dir);
+    }
+    #[cfg(windows)]
+    av_store::platform::create_dir_private(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
     let passphrase = if boolean_flag(args.passphrase.then_some(""), "passphrase")? {
         Some(ctx.read_secret("passphrase: ")?)
     } else {
@@ -651,7 +689,42 @@ pub(crate) fn passphrase_for_daemon(
     }
 }
 
+/// Upgrade from a newly extracted Windows release.
+#[cfg(windows)]
+pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
+    if !crate::system_installed() {
+        return Err(err_next(
+            "there is no system install to upgrade",
+            Exit::Usage,
+            "run system-setup install from the verified release in an elevated PowerShell",
+        ));
+    }
+    let exe = std::env::current_exe().map_err(|error| err(error.to_string(), Exit::Failure))?;
+    let installed = std::fs::canonicalize(crate::system_root()).ok();
+    if std::fs::canonicalize(&exe)
+        .ok()
+        .zip(installed)
+        .is_some_and(|(exe, root)| exe.starts_with(root))
+    {
+        return Err(err(
+            "Run upgrade from the newly extracted release outside Program Files.",
+            Exit::Usage,
+        ));
+    }
+    let command = format!(
+        "& '{}' system-setup install",
+        exe.display().to_string().replace('\'', "''")
+    );
+    if ctx.json || args.print_only || av_daemon::peercred::effective_uid() != Some(0) {
+        let display = format!("Run this in an elevated PowerShell:\n  {command}");
+        ctx.out(Some(&display), &json!({ "command": command }));
+        return Ok(0);
+    }
+    Ok(crate::setup::run_setup_argv(&["install".into()]).code())
+}
+
 /// Ports `COMMANDS.upgrade`.
+#[cfg(unix)]
 pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
     if !using_system() {
         return Err(err_next(
@@ -741,12 +814,14 @@ pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
 
 /// `upgrade` runs sudo itself only for the root-owned installer and only at
 /// a terminal; otherwise it prints the command.
+#[cfg(any(unix, test))]
 pub(crate) fn upgrade_runs_sudo(using_root: bool, terminal: bool) -> bool {
     using_root && terminal
 }
 
 /// The arguments `upgrade` gives sudo: `-k` first, so sudo asks for the
 /// password or Touch ID every time instead of using a cached session.
+#[cfg(any(unix, test))]
 pub(crate) fn upgrade_sudo_args(installer: &Path, source: &Path) -> Vec<std::ffi::OsString> {
     vec![
         "-k".into(),
@@ -759,12 +834,14 @@ pub(crate) fn upgrade_sudo_args(installer: &Path, source: &Path) -> Vec<std::ffi
 
 /// Whether an installed installer understands `--from`. The JS file is probed
 /// for `value('from')`; a Rust binary is probed for the `--from` flag text.
+#[cfg(any(unix, test))]
 pub(crate) fn installer_supports_from(bytes: &[u8]) -> bool {
     let marker_js: &[u8] = b"value('from')";
     let marker_rs: &[u8] = b"--from";
     contains_bytes(bytes, marker_js) || contains_bytes(bytes, marker_rs)
 }
 
+#[cfg(any(unix, test))]
 fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -772,6 +849,7 @@ fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
 /// True when `path` is `<something>/app/bin/<file>`. The root-owned installer
 /// has this shape. It is safe to run when `--from` names a checkout outside
 /// `app`, because the installed bytes come from that checkout's release dir.
+#[cfg(any(unix, test))]
 pub(crate) fn installer_runs_inside_app(path: &Path) -> bool {
     let Some(bin_dir) = path.parent() else {
         return false;
@@ -789,6 +867,7 @@ pub(crate) fn installer_runs_inside_app(path: &Path) -> bool {
 /// `--from`, and only when that file exists. A debug binary next to the CLI
 /// is not that installer, and a release path that is not on disk is not
 /// named either: both say to build the release first.
+#[cfg(any(unix, test))]
 pub(crate) fn choose_upgrade_installer(
     root_owned: &Path,
     _checkout_installer: &Path,
@@ -814,6 +893,7 @@ pub(crate) fn choose_upgrade_installer(
 
 /// The line `upgrade --print-only` prints, the installer it names, and
 /// whether that installer is the root-owned copy.
+#[cfg(unix)]
 pub(crate) fn format_upgrade_command(
     root_owned: &Path,
     checkout_installer: &Path,
@@ -2208,8 +2288,15 @@ async fn resolve_mappings(
 fn inspect_target(path: &Path) -> &'static str {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
-            use std::os::unix::fs::MetadataExt;
-            if meta.file_type().is_file() && meta.uid() == files::euid() {
+            #[cfg(unix)]
+            let owned = {
+                use std::os::unix::fs::MetadataExt;
+                meta.uid() == files::euid()
+            };
+            // Windows: no uid; a regular file that is not a symlink.
+            #[cfg(windows)]
+            let owned = av_store::mlock::winacl::owns_regular_file(path);
+            if meta.file_type().is_file() && owned {
                 "file"
             } else {
                 "foreign"
@@ -2337,14 +2424,17 @@ pub async fn exec(ctx: &Context, args: &ExecArgs) -> Outcome {
 
 /// A child's exit code. A signal is `128 + signal`, never success.
 pub(crate) fn child_status_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
     if let Some(code) = status.code() {
-        code
-    } else if let Some(sig) = status.signal() {
-        128 + sig
-    } else {
-        1
+        return code;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    1
 }
 
 /// `127` when the binary is missing, `126` for any other spawn failure.
@@ -2858,7 +2948,7 @@ pub async fn tls_setup(ctx: &Context, args: &TlsSetupArgs) -> Outcome {
         .await?;
     let dir = client_state::state_dir();
     std::fs::create_dir_all(&dir).ok();
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let _ = av_store::platform::set_dir_private(&dir);
     let ca = dir.join("agent-vault-ca.pem");
     let cert = info
         .get("certificate")
@@ -3102,17 +3192,24 @@ pub async fn mcp_install(ctx: &Context, args: &McpInstallArgs) -> Outcome {
             n.unwrap_or(0) as u16
         }
     };
-    let shim = ["agent-vault", "av"].into_iter().find(|name| {
+    #[cfg(unix)]
+    let shim_names = ["agent-vault", "av"];
+    #[cfg(windows)]
+    let shim_names = ["agent-vault.exe", "av.exe"];
+    let shim = shim_names.into_iter().find(|name| {
         std::env::var_os("PATH").is_some_and(|path| {
             std::env::split_paths(&path)
                 .any(|dir| !dir.as_os_str().is_empty() && dir.join(name).is_file())
         })
     });
     let portable = shim.is_some() && scope == "project";
+    #[cfg(unix)]
     let system_bin = Path::new(SYSTEM_ROOT)
         .join("app")
         .join("bin")
         .join("agent-vault");
+    #[cfg(windows)]
+    let system_bin = crate::system_root().join("bin/agent-vault.exe");
     let use_system = !portable && using_system() && system_bin.is_file();
     let current_exe = std::env::current_exe()
         .map(|p| p.display().to_string())
@@ -3564,6 +3661,11 @@ pub async fn ui(ctx: &Context, args: &UiArgs, hash: &str) -> Outcome {
     let server = match av_daemon::ui::server::serve(
         &socket_path(),
         av_daemon::ui::server::UiServerOptions {
+            #[cfg(windows)]
+            server_sid: Some(
+                crate::http_client::expected_server_sid()
+                    .map_err(|e| err(e.to_string(), Exit::Failure))?,
+            ),
             port,
             idle_ms: Some(((idle.unwrap_or(30.0)) * 60_000.0) as u64),
             cli: Some(cli_invocation()),
@@ -3653,11 +3755,15 @@ pub async fn ui(ctx: &Context, args: &UiArgs, hash: &str) -> Outcome {
             )
         );
         if !args.no_open {
+            #[cfg(windows)]
+            let _ = Command::new(r"C:\Windows\explorer.exe").arg(&url).spawn();
+            #[cfg(unix)]
             let opener = if cfg!(target_os = "macos") {
                 "open"
             } else {
                 "xdg-open"
             };
+            #[cfg(unix)]
             let _ = Command::new(opener).arg(&url).spawn();
         }
     }
@@ -3932,6 +4038,7 @@ fn pins_for(creds: &Value, kind: &str) -> Vec<Value> {
 
 /// Ports `COMMANDS.doctor`.
 pub async fn doctor(ctx: &Context) -> Outcome {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let mut checks: Vec<(String, bool, String)> = Vec::new();
     checks.push((
@@ -3965,12 +4072,22 @@ pub async fn doctor(ctx: &Context) -> Outcome {
         let exists = vault_present(&dir);
         checks.push(("vault present".into(), exists, dir.display().to_string()));
         if exists {
+            #[cfg(unix)]
             if let Ok(meta) = std::fs::metadata(&dir) {
                 let mode = meta.mode() & 0o777;
                 checks.push((
                     "vault directory mode 0700".into(),
                     mode == 0o700,
                     format!("0{mode:o}"),
+                ));
+            }
+            #[cfg(windows)]
+            if std::fs::metadata(&dir).is_ok() {
+                let ok = doctor_private_vault(&dir);
+                checks.push((
+                    "vault directory admits only you".into(),
+                    ok,
+                    "owner-only DACL".into(),
                 ));
             }
         }
@@ -3984,9 +4101,16 @@ pub async fn doctor(ctx: &Context) -> Outcome {
         ));
     }
     let socket = socket_path();
+    #[cfg(unix)]
     checks.push((
         "daemon reachable".into(),
         socket.exists(),
+        socket.display().to_string(),
+    ));
+    #[cfg(windows)]
+    checks.push((
+        "daemon reachable".into(),
+        ctx.control("GET", "/v1/status", None).await.is_ok(),
         socket.display().to_string(),
     ));
     if let Ok(chain) = ctx.control("GET", "/v1/audit/verify", None).await {
@@ -4146,7 +4270,12 @@ pub async fn migrate(ctx: &Context, args: &MigrateArgs) -> Outcome {
     // addition to the library's candidates. Name the socket that answered:
     // it is not always `--from`.
     let sock = socket_path();
+    #[cfg(unix)]
     if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+        return Err(daemon_running_at(&sock));
+    }
+    #[cfg(windows)]
+    if av_store::mlock::winacl::control_pipe_exists(sock.as_os_str()) {
         return Err(daemon_running_at(&sock));
     }
     if let Err(error) = migrate::preflight(&opts) {
@@ -4232,4 +4361,19 @@ fn finish_migrate(ctx: &Context, report: &MigrateReport) -> Outcome {
     }
     println!("{}", lines.join("\n"));
     Ok(0)
+}
+
+#[cfg(windows)]
+fn doctor_private_vault(path: &Path) -> bool {
+    av_store::mlock::winacl::dacl_is_private(path).unwrap_or(false)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn doctor_rejects_a_public_vault_dacl() {
+    let dir = tempfile::tempdir().unwrap();
+    av_store::platform::set_dir_private(dir.path()).unwrap();
+    assert!(doctor_private_vault(dir.path()));
+    av_store::mlock::winacl::protect_path(dir.path(), &["S-1-1-0".into()]).unwrap();
+    assert!(!doctor_private_vault(dir.path()));
 }

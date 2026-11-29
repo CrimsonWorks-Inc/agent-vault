@@ -1917,6 +1917,7 @@ fn io_err(message: String) -> CliError {
     }
 }
 
+#[cfg(unix)]
 fn errno_name(err: &std::io::Error) -> &'static str {
     match err.raw_os_error() {
         Some(n) if n == libc::ENOENT => "ENOENT",
@@ -1926,6 +1927,16 @@ fn errno_name(err: &std::io::Error) -> &'static str {
         Some(n) if n == libc::ENOTDIR => "ENOTDIR",
         Some(n) if n == libc::ELOOP => "ELOOP",
         Some(n) if n == libc::ENAMETOOLONG => "ENAMETOOLONG",
+        _ => "not JSONL",
+    }
+}
+
+/// Windows error codes keep the same names for the same failures.
+#[cfg(windows)]
+fn errno_name(err: &std::io::Error) -> &'static str {
+    match err.raw_os_error() {
+        Some(2) | Some(3) => "ENOENT",
+        Some(5) => "EACCES",
         _ => "not JSONL",
     }
 }

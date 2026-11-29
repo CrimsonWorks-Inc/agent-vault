@@ -169,6 +169,7 @@ async fn a_wrong_shape_health_value_does_not_fail_the_credential_list() {
 /// does, then `new URL(req.url, 'http://control')`: the path inside it is
 /// routed and the authority in it is not trusted for anything. (The UI
 /// server, which routes only literal paths, refuses such a target.)
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_control_socket_routes_an_absolute_form_target_by_its_path_as_js_does() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

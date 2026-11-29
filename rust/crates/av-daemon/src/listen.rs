@@ -5,6 +5,7 @@
 //! drops every connection, mid-handshake ones included.
 
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::pipeline::ListenerInfo;
 use crate::server::{
     is_loopback_host, parse_address, parse_allow_cidr, Bound, Daemon, Incoming, MAX_BODY,
 };
+#[cfg(unix)] // Unix socket ownership failures are audited here.
 use crate::state::VaultRef;
 
 async fn incoming(req: hyper::Request<hyper::body::Incoming>) -> Result<Incoming, Box<Resp>> {
@@ -243,6 +245,7 @@ pub async fn serve_tcp<F, Fut>(
 
 /// Bind the control socket with a narrow umask, so it is never connectable
 /// by anyone else between the bind and the chmod.
+#[cfg(unix)]
 pub fn bind_unix(path: &Path) -> std::io::Result<tokio::net::UnixListener> {
     if path.exists() {
         std::fs::remove_file(path)?;
@@ -252,6 +255,7 @@ pub fn bind_unix(path: &Path) -> std::io::Result<tokio::net::UnixListener> {
 
 /// Serve the control API. With an enrolled uid, a peer that is not this
 /// process's uid, the enrolled uid or root is refused before a byte is read.
+#[cfg(unix)]
 pub fn serve_unix<F, Fut>(
     listener: tokio::net::UnixListener,
     enrolled: Option<u32>,
@@ -285,7 +289,87 @@ where
     }
 }
 
+/// Create the first instance of the control pipe with an explicit DACL
+/// admitting the daemon and enrolled user only. `FILE_FLAG_FIRST_PIPE_INSTANCE` is
+/// set, so a squatter that already owns the name makes this fail instead
+/// of being replaced (docs/windows.md).
+#[cfg(windows)]
+pub fn bind_pipe(
+    name: &str,
+    sids: &[String],
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    crate::peercred::create_pipe(name, sids, true)
+}
+
+/// Serve the control API over the named pipe. The client token must match
+/// the enrolled SID before HTTP parsing or handler dispatch.
+#[cfg(windows)]
+pub fn serve_pipe<F, Fut>(
+    first: tokio::net::windows::named_pipe::NamedPipeServer,
+    name: String,
+    allowed_sids: Vec<String>,
+    enrolled: String,
+    handler: F,
+) -> impl Future<Output = ()> + Send
+where
+    F: Fn(Incoming) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Resp> + Send + 'static,
+{
+    use tokio::io::AsyncReadExt;
+    async move {
+        let mut server = first;
+        let mut failures = 0;
+        loop {
+            let next = match server.connect().await {
+                Ok(()) => crate::peercred::create_pipe(&name, &allowed_sids, false),
+                Err(error) => Err(error),
+            };
+            let mut connected = match next {
+                Ok(next) => std::mem::replace(&mut server, next),
+                Err(error) => {
+                    // Keep a live handle to the name while recovering.
+                    let _ = server.disconnect();
+                    failures += 1;
+                    eprintln!("agent-vault-daemon: control pipe recovery {failures}: {error}");
+                    if failures >= 8 {
+                        // SCM treats unexpected process termination as failure.
+                        std::process::exit(1);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * failures)).await;
+                    continue;
+                }
+            };
+            failures = 0;
+            let enrolled = enrolled.clone();
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                // Windows binds impersonation to the last pipe read. Keep this
+                // byte out of HTTP parsing until the client token is checked.
+                let mut prefix = [0u8; 1];
+                if !matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        connected.read_exact(&mut prefix),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                ) || !matches!(crate::peercred::pipe_client_sid(&connected), Ok(sid) if sid == enrolled)
+                {
+                    return;
+                }
+                let (read, write) = tokio::io::split(connected);
+                serve_conn(
+                    tokio::io::join(std::io::Cursor::new(prefix).chain(read), write),
+                    handler,
+                )
+                .await;
+            });
+        }
+    }
+}
+
 /// `#secureSocket()`.
+#[cfg(unix)]
 pub async fn secure_socket(
     shared: &VaultRef,
     path: &Path,
@@ -348,6 +432,7 @@ pub async fn secure_socket(
     }
 }
 
+#[cfg(unix)]
 fn errno_name(n: i32) -> &'static str {
     match n {
         1 => "EPERM",
@@ -358,6 +443,7 @@ fn errno_name(n: i32) -> &'static str {
 }
 
 /// The group's gid, as `getent group` (or `dscl` on macOS) reports it.
+#[cfg(unix)]
 fn lookup_gid(group: &str) -> Option<u32> {
     let out = std::process::Command::new("getent")
         .args(["group", group])
@@ -756,5 +842,40 @@ mod read_ahead_edges {
         }
         assert_eq!(got, first);
         assert!(!got.windows(21).any(|w| w == b"TAIL-SHOULD-NOT-APPEAR"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_client_with_a_different_sid_does_not_reach_the_handler() {
+        let name = format!(r"\\.\pipe\agent-vault-client-{}", std::process::id());
+        let sid = crate::peercred::current_user_sid().unwrap();
+        let sids = vec![sid.clone()];
+        let server = bind_pipe(&name, &sids).unwrap();
+        let task = tokio::spawn(serve_pipe(
+            server,
+            name.clone(),
+            sids,
+            "S-1-5-18".into(),
+            |_| async { crate::http::response(200, &[], b"not reached".to_vec()) },
+        ));
+        let mut client = crate::peercred::connect_pipe_async(&name, &sid).unwrap();
+        client
+            .write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_end(&mut reply),
+        )
+        .await
+        .unwrap();
+        assert!(reply.is_empty());
+        task.abort();
     }
 }

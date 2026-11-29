@@ -1,3 +1,5 @@
+#![cfg(unix)] // Exercises Unix socket closure and descriptor behavior.
+
 //! Read-ahead stash edges, adopted from the review-daemon-2 probes:
 //! pipelining, keep-alive, late bodies, body limits, half-close, a TCP reset
 //! as a read error, and gateway frames that stay off the read-ahead path.

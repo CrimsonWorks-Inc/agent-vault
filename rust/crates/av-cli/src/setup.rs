@@ -158,6 +158,12 @@ pub fn run_setup_argv(argv: &[String]) -> Exit {
     }
 }
 
+#[cfg(windows)]
+fn dispatch(argv: &[String]) -> Result<(), Die> {
+    win_dispatch(argv)
+}
+
+#[cfg(unix)]
 fn dispatch(argv: &[String]) -> Result<(), Die> {
     if argv.iter().any(|a| a == "--version" || a == "-V") {
         say(&format!("agent-vault-setup {}", env!("CARGO_PKG_VERSION")));
@@ -263,7 +269,9 @@ fn step(ctx: &Ctx, text: &str) {
 }
 
 const SERVICE_USER: &str = "_agentvault";
+#[cfg(unix)] // Unix service and install-tree management.
 const CLIENT_GROUP: &str = "_agentvault_users";
+#[cfg(unix)] // Unix service and install-tree management.
 const LAUNCHD_LABEL: &str = "com.agentvault.daemon";
 
 fn is_mac() -> bool {
@@ -283,6 +291,8 @@ fn root_dir() -> PathBuf {
     }
     if is_mac() {
         PathBuf::from("/var/db/agent-vault")
+    } else if cfg!(windows) {
+        crate::system_root()
     } else {
         PathBuf::from("/usr/libexec/agent-vault")
     }
@@ -291,11 +301,14 @@ fn root_dir() -> PathBuf {
 fn vault_dir() -> PathBuf {
     if is_mac() {
         root_dir().join("vault")
+    } else if cfg!(windows) {
+        crate::system_vault()
     } else {
         PathBuf::from("/var/lib/agent-vault")
     }
 }
 
+#[cfg(unix)]
 fn run_dir() -> PathBuf {
     if is_mac() {
         root_dir().join("run")
@@ -304,6 +317,7 @@ fn run_dir() -> PathBuf {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn app_dir() -> PathBuf {
     root_dir().join("app")
 }
@@ -312,15 +326,19 @@ fn state_path() -> PathBuf {
     root_dir().join("state.json")
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn plist_path() -> PathBuf {
     PathBuf::from("/Library/LaunchDaemons").join(format!("{LAUNCHD_LABEL}.plist"))
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 const SYSTEMD_UNIT: &str = "/etc/systemd/system/agent-vault.service";
 
 /// Fixed environment for every privileged helper. PATH is not inherited.
+#[cfg(unix)] // Unix service and install-tree management.
 const SAFE_ENV_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn safe_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert("PATH".into(), SAFE_ENV_PATH.into());
@@ -329,6 +347,7 @@ fn safe_env() -> HashMap<String, String> {
 }
 
 /// Allow-list of privileged helpers. A name that is not here is never run.
+#[cfg(unix)] // Unix tools use a fixed allow-list of paths.
 fn bin_candidates(cmd: &str) -> Option<&'static [&'static str]> {
     Some(match cmd {
         "id" => &["/usr/bin/id"],
@@ -349,6 +368,7 @@ fn bin_candidates(cmd: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Resolve a helper to an absolute allow-listed path. Never a PATH lookup.
+#[cfg(unix)]
 pub(crate) fn resolve_bin(cmd: &str) -> Result<PathBuf, String> {
     let Some(candidates) = bin_candidates(cmd) else {
         return Err(format!(
@@ -364,10 +384,12 @@ pub(crate) fn resolve_bin(cmd: &str) -> Result<PathBuf, String> {
     ))
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn run(ctx: &Ctx, cmd: &str, args: &[&str]) -> Result<String, Die> {
     run_opts(ctx, cmd, args, false)
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn run_opts(ctx: &Ctx, cmd: &str, args: &[&str], allow_fail: bool) -> Result<String, Die> {
     if ctx.dry {
         say(&format!(
@@ -399,6 +421,12 @@ fn is_root() -> bool {
 }
 
 /// `None` when `id -u` fails. Callers treat that as root (fail closed).
+#[cfg(windows)]
+fn current_uid() -> Option<u32> {
+    av_daemon::peercred::effective_uid()
+}
+
+#[cfg(unix)]
 fn current_uid() -> Option<u32> {
     Command::new("/usr/bin/id")
         .arg("-u")
@@ -409,10 +437,12 @@ fn current_uid() -> Option<u32> {
         .and_then(|text| text.trim().parse().ok())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn username() -> String {
     std::env::var("USER").unwrap_or_else(|_| "user".into())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn require_root(ctx: &Ctx) -> Result<(), Die> {
     // A dry run must be readable without sudo.
     if ctx.dry {
@@ -434,11 +464,13 @@ fn require_root(ctx: &Ctx) -> Result<(), Die> {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 struct Enrolled {
     name: String,
     uid: u32,
 }
 
+#[cfg(unix)]
 fn enrolled_user(ctx: &Ctx) -> Result<Enrolled, Die> {
     let name = value(&ctx.args, "user")
         .map(str::to_string)
@@ -481,6 +513,7 @@ fn enrolled_user(ctx: &Ctx) -> Result<Enrolled, Die> {
     Ok(Enrolled { name, uid })
 }
 
+#[cfg(unix)]
 fn is_root_owned(path: &Path) -> bool {
     match std::fs::metadata(path) {
         Ok(meta) => meta.uid() == 0 && (meta.mode() & 0o022) == 0,
@@ -488,6 +521,7 @@ fn is_root_owned(path: &Path) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn assert_root_owned_chain(path: &Path, what: &str) -> Result<(), Die> {
     let mut current = path.to_path_buf();
     loop {
@@ -516,6 +550,7 @@ fn assert_root_owned_chain(path: &Path, what: &str) -> Result<(), Die> {
     }
 }
 
+#[cfg(unix)]
 fn user_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
     if is_mac() {
         Ok(run_opts(
@@ -532,6 +567,7 @@ fn user_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
     }
 }
 
+#[cfg(unix)]
 fn group_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
     if is_mac() {
         Ok(run_opts(
@@ -550,6 +586,7 @@ fn group_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
 
 /// One thing `record` noted, so uninstall can remove it. Field order matches
 /// the JS `{ kind, id }` object.
+#[cfg(unix)] // Unix service and install-tree management.
 struct CreatedItem {
     kind: String,
     id: String,
@@ -560,6 +597,7 @@ struct CreatedItem {
 /// persisted (empty when that call did not run); it is not part of the file.
 /// `service_step` and `save_step` order those two calls. `read_host_state`
 /// is set when `load_state` opened the real state file.
+#[cfg(unix)] // Unix service and install-tree management.
 struct InstallState {
     created: Vec<CreatedItem>,
     version: u32,
@@ -574,6 +612,7 @@ struct InstallState {
     read_host_state: bool,
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn empty_state() -> InstallState {
     InstallState {
         created: Vec::new(),
@@ -594,6 +633,7 @@ fn empty_state() -> InstallState {
 /// `service_step` and `save_step` are a process-wide counter, so
 /// `save_step > service_step` means `save_state` ran after `install_service`.
 #[cfg(test)]
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) struct RecordedInstall {
     pub created: Vec<(String, String)>,
     pub saved_ids: Vec<String>,
@@ -602,7 +642,7 @@ pub(crate) struct RecordedInstall {
     pub read_host_state: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 std::thread_local! {
     static SKIP_HOST_STATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -610,10 +650,10 @@ std::thread_local! {
 /// While this guard is alive, `load_state` does not open the host
 /// `state.json`. A machine that already has an install would otherwise
 /// make `save_state`-before-`install_service` look ordered.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 struct SkipHostState;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl SkipHostState {
     fn arm() -> Self {
         SKIP_HOST_STATE.with(|cell| cell.set(true));
@@ -621,7 +661,7 @@ impl SkipHostState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for SkipHostState {
     fn drop(&mut self) {
         SKIP_HOST_STATE.with(|cell| cell.set(false));
@@ -629,12 +669,14 @@ impl Drop for SkipHostState {
 }
 
 #[cfg(test)]
+#[cfg(unix)] // Unix service and install-tree management.
 fn next_install_step() -> u32 {
     use std::sync::atomic::{AtomicU32, Ordering};
     static STEP: AtomicU32 = AtomicU32::new(1);
     STEP.fetch_add(1, Ordering::SeqCst)
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn record(state: &mut InstallState, kind: &str, id: &str) {
     if !state
         .created
@@ -648,6 +690,7 @@ fn record(state: &mut InstallState, kind: &str, id: &str) {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn load_state() -> InstallState {
     #[cfg(test)]
     if SKIP_HOST_STATE.with(|cell| cell.get()) {
@@ -685,6 +728,7 @@ fn load_state() -> InstallState {
 
 /// `JSON.stringify(state, null, 2)`: `created`, then `version`, then
 /// `retired` when uninstall set it.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn state_document(
     created: &[(String, String)],
     version: u32,
@@ -709,6 +753,8 @@ pub(crate) fn state_document(
     serde_json::to_string_pretty(&serde_json::Value::Object(root)).unwrap_or_else(|_| "{}".into())
 }
 
+#[cfg(unix)] // Windows stores SCM registration state directly.
+#[cfg(unix)] // Unix service and install-tree management.
 fn save_state(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     // Recorded even on a dry run, so a test can see that install reached
     // this call after the service file was added to `created`.
@@ -731,6 +777,7 @@ fn save_state(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
 
 /// Remove recorded dirs (except the vault, which uninstall retired) and
 /// files. Returns the paths it removed or would remove.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn delete_recorded(dry: bool, items: &[(String, String)], vault: &Path) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     for (kind, id) in items.iter().rev() {
@@ -750,6 +797,7 @@ pub(crate) fn delete_recorded(dry: bool, items: &[(String, String)], vault: &Pat
     removed
 }
 
+#[cfg(unix)]
 fn create_service_user(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     // Under a dry run the service user was only described, not created, so
     // the plan shows this step anyway.
@@ -835,6 +883,7 @@ fn create_service_user(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn mac_free_uid(ctx: &Ctx) -> Result<u32, Die> {
     if ctx.dry {
         return Ok(399);
@@ -852,6 +901,7 @@ fn mac_free_uid(ctx: &Ctx) -> Result<u32, Die> {
     Err(Die::msg("no free system uid between 300 and 399."))
 }
 
+#[cfg(unix)]
 fn create_client_group(
     ctx: &Ctx,
     enrolled: &Enrolled,
@@ -930,6 +980,7 @@ fn create_client_group(
     Ok(())
 }
 
+#[cfg(unix)]
 fn service_ids(ctx: &Ctx) -> Result<(u32, u32), Die> {
     if ctx.dry {
         return Ok((399, 399));
@@ -945,6 +996,7 @@ fn service_ids(ctx: &Ctx) -> Result<(u32, u32), Die> {
     Ok((uid, gid))
 }
 
+#[cfg(unix)]
 fn client_gid(ctx: &Ctx) -> Result<u32, Die> {
     if ctx.dry {
         return Ok(399);
@@ -973,6 +1025,7 @@ fn client_gid(ctx: &Ctx) -> Result<u32, Die> {
     }
 }
 
+#[cfg(unix)]
 fn make_dir(ctx: &Ctx, path: &Path, mode: u32, uid: u32, gid: u32) -> Result<(), Die> {
     let octal = format!("0{mode:o}");
     if ctx.dry {
@@ -997,6 +1050,7 @@ fn make_dir(ctx: &Ctx, path: &Path, mode: u32, uid: u32, gid: u32) -> Result<(),
     Ok(())
 }
 
+#[cfg(unix)]
 fn build_tree(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> Result<(), Die> {
     let root = root_dir();
     assert_root_owned_chain(root.parent().unwrap_or(&root), "the install root")?;
@@ -1060,6 +1114,7 @@ fn build_tree(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> Resul
     Ok(())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn checkout_from(ctx: &Ctx) -> Result<PathBuf, Die> {
     if let Some(from) = value(&ctx.args, "from") {
         return Ok(PathBuf::from(from)
@@ -1088,6 +1143,7 @@ fn checkout_from(ctx: &Ctx) -> Result<PathBuf, Die> {
 /// The directory holding `exe`, symlinks resolved, when it is a release
 /// directory. Homebrew puts links in its bin directory; the files to install
 /// are the ones they point at, so the printed `--from` names those.
+#[cfg(unix)]
 pub(crate) fn release_dir_beside(exe: &Path) -> Option<PathBuf> {
     let real = exe.canonicalize().ok()?;
     let dir = real.parent()?.to_path_buf();
@@ -1096,6 +1152,7 @@ pub(crate) fn release_dir_beside(exe: &Path) -> Option<PathBuf> {
 
 /// Resolve every existing prefix, so `/var` and `/private/var` compare equal
 /// on macOS even when the final component does not exist yet.
+#[cfg(any(unix, test))]
 pub(crate) fn canonical_prefix(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -1124,6 +1181,7 @@ pub(crate) fn canonical_prefix(path: &Path) -> PathBuf {
 /// True when installing `source` would delete or overwrite the source itself.
 /// Both sides are canonicalized. Equality, source-inside-app, and
 /// app-inside-source all refuse.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn refuses_self_install(source: &Path, app: &Path) -> bool {
     let source = canonical_prefix(source);
     let app = canonical_prefix(app);
@@ -1132,6 +1190,7 @@ pub(crate) fn refuses_self_install(source: &Path, app: &Path) -> bool {
 
 /// True when this process's executable resolves inside `app`. Deleting `app`
 /// would delete the binary that is doing the delete.
+#[cfg(unix)] // Unix service and install-tree management.
 fn binary_inside(app: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -1144,6 +1203,7 @@ fn binary_inside(app: &Path) -> bool {
 /// hint matches the checkout installer's. "Not the installed copy" is only
 /// the no-`--from` case. "Pass --from" is only right when the caller has
 /// not already passed it and is not already inside `app`.
+#[cfg(unix)] // Unix service and install-tree management.
 fn self_install_die(from_passed: bool, running_inside: bool) -> Die {
     let hint = if from_passed {
         "--from names the installed app; point it at your checkout."
@@ -1158,10 +1218,12 @@ fn self_install_die(from_passed: bool, running_inside: bool) -> Die {
 /// Being inside `app` refuses the install only when `--from` was not passed.
 /// With `--from`, the bytes come from that checkout's release directory, and
 /// unlinking this executable is harmless on Unix.
+#[cfg(unix)] // Unix service and install-tree management.
 fn blocks_binary_inside(inside: bool, from_passed: bool) -> bool {
     inside && !from_passed
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn refuse_self_install(ctx: &Ctx, source: &Path, app: &Path) -> Result<(), Die> {
     let from_passed = value(&ctx.args, "from").is_some();
     let inside = binary_inside(app);
@@ -1178,6 +1240,7 @@ fn refuse_self_install(ctx: &Ctx, source: &Path, app: &Path) -> Result<(), Die> 
 /// `app` is allowed when `--from` is a checkout outside `app`. The inside
 /// check runs before `checkout_from`, so the installed copy does not walk
 /// up to some other tree and report that instead.
+#[cfg(unix)] // Unix service and install-tree management.
 fn guard_install_source(ctx: &Ctx) -> Result<PathBuf, Die> {
     let app = app_dir();
     let from_passed = value(&ctx.args, "from").is_some();
@@ -1193,7 +1256,7 @@ fn guard_install_source(ctx: &Ctx) -> Result<PathBuf, Die> {
 /// into `app`. The root-owned installer lives inside `app`. That is allowed
 /// when `source` is a checkout outside it: the installed bytes are
 /// `<source>/rust/target/release`, not the running binary.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn install_app_accepts(installer: &Path, source: &Path, app: &Path) -> bool {
     if refuses_self_install(source, app) || !installer.is_file() {
         return false;
@@ -1205,6 +1268,7 @@ pub(crate) fn install_app_accepts(installer: &Path, source: &Path, app: &Path) -
 /// install copies only the release binaries built there
 /// (`rust/target/release`); nothing else from the checkout reaches the
 /// root-owned tree.
+#[cfg(any(unix, test))]
 pub(crate) fn is_checkout(dir: &Path) -> bool {
     dir.join("rust/Cargo.toml").is_file() && dir.join("rust/crates/av-cli").is_dir()
 }
@@ -1212,17 +1276,20 @@ pub(crate) fn is_checkout(dir: &Path) -> bool {
 /// A release directory: the binaries themselves, as in a release download
 /// or a Homebrew keg. Whether each is a regular file is checked when it is
 /// copied ([`require_regular_daemon`]).
+#[cfg(unix)]
 pub(crate) fn is_release_dir(dir: &Path) -> bool {
     dir.join("agent-vault-daemon").exists() && dir.join("agent-vault-setup").exists()
 }
 
 /// Where an install can come from: a checkout or a release directory.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn is_install_source(dir: &Path) -> bool {
     is_checkout(dir) || is_release_dir(dir)
 }
 
 /// The directory whose binaries an install copies: a checkout's
 /// `rust/target/release`, or a release directory itself.
+#[cfg(any(unix, test))]
 pub(crate) fn release_dir_of(source: &Path) -> PathBuf {
     if is_checkout(source) {
         source.join("rust/target/release")
@@ -1231,6 +1298,7 @@ pub(crate) fn release_dir_of(source: &Path) -> PathBuf {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn install_app(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     let source = checkout_from(ctx)?;
     if !is_install_source(&source) {
@@ -1282,6 +1350,7 @@ fn install_app(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
 /// Release binaries of the `--from` checkout. The running installer may be
 /// an older binary; the files that get installed are these, not whatever
 /// sits beside `current_exe`.
+#[cfg(unix)] // Unix service and install-tree management.
 fn rust_release_dir(source: &Path) -> PathBuf {
     release_dir_of(source)
 }
@@ -1289,6 +1358,7 @@ fn rust_release_dir(source: &Path) -> PathBuf {
 /// The release directory must exist and its daemon must be a regular file.
 /// Checked before anything is deleted, including on a dry run: a missing
 /// daemon used to be discovered only after `app` was removed.
+#[cfg(unix)] // Unix service and install-tree management.
 fn require_release_daemon(checkout: &Path) -> Result<PathBuf, Die> {
     let dir = rust_release_dir(checkout);
     if !dir.is_dir() {
@@ -1307,6 +1377,7 @@ fn require_release_daemon(checkout: &Path) -> Result<PathBuf, Die> {
 
 /// True when `exe` is a build from `checkout` other than `rust/target/release`.
 /// The root-owned installer lives outside the checkout and is not this case.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn exe_is_checkout_debug_installer(exe: &Path, checkout: &Path) -> bool {
     let exe = canonical_prefix(exe);
     let checkout = canonical_prefix(checkout);
@@ -1314,6 +1385,7 @@ pub(crate) fn exe_is_checkout_debug_installer(exe: &Path, checkout: &Path) -> bo
     exe.starts_with(&checkout) && !exe.starts_with(&release)
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn warn_if_checkout_debug_installer(checkout: &Path) {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -1327,6 +1399,7 @@ fn warn_if_checkout_debug_installer(checkout: &Path) {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn copy_rust_bins(checkout: &Path, app: &Path) -> Result<(), Die> {
     let dir = require_release_daemon(checkout)?;
     let dest = app.join("bin");
@@ -1341,6 +1414,7 @@ pub(crate) fn copy_rust_bins(checkout: &Path, app: &Path) -> Result<(), Die> {
             }
             return Err(error);
         }
+        #[cfg(unix)]
         if is_root() && !is_root_owned(&src) {
             eprintln!(
                 "\nwarning  the binary being copied ({}) is writable by uid {}, not root.",
@@ -1356,6 +1430,7 @@ pub(crate) fn copy_rust_bins(checkout: &Path, app: &Path) -> Result<(), Die> {
 /// The daemon binary must be a regular file. A symlink would leave the unit
 /// running code outside the root-owned tree; a missing file leaves the unit
 /// pointing at nothing.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn require_regular_daemon(src: &Path) -> Result<(), Die> {
     let meta = match std::fs::symlink_metadata(src) {
         Ok(meta) => meta,
@@ -1383,6 +1458,7 @@ pub(crate) fn require_regular_daemon(src: &Path) -> Result<(), Die> {
 
 /// Copy `src` onto `dst`, following links. A symlink becomes a regular file
 /// (or a directory) holding the target's bytes.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn copy_dereference(src: &Path, dst: &Path) -> Result<(), Die> {
     let meta = std::fs::symlink_metadata(src)?;
     if meta.file_type().is_symlink() {
@@ -1412,23 +1488,33 @@ pub(crate) fn copy_dereference(src: &Path, dst: &Path) -> Result<(), Die> {
 
 /// Drop setuid, setgid and the sticky bit. `std::fs::copy` keeps them for
 /// root, and `chmod -R go-w` does not clear them.
+#[cfg(unix)] // Unix service and install-tree management.
 fn strip_special_bits(path: &Path) -> Result<(), Die> {
     let meta = std::fs::metadata(path)?;
-    let mut perms = meta.permissions();
-    perms.set_mode(perms.mode() & !0o7000);
+    let perms = meta.permissions();
+    #[cfg(unix)]
+    let perms = {
+        let mut perms = perms;
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() & !0o7000);
+        perms
+    };
     std::fs::set_permissions(path, perms)?;
     Ok(())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn daemon_program() -> PathBuf {
     app_dir().join("bin").join("agent-vault-daemon")
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn installed_setup() -> PathBuf {
     app_dir().join("bin").join("agent-vault-setup")
 }
 
 /// systemd restarts the unit so a reinstall picks up the new binary.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn systemd_start_args() -> &'static [&'static str] {
     &["restart", "agent-vault.service"]
 }
@@ -1448,6 +1534,7 @@ pub(crate) fn service_port(raw: Option<&str>) -> Result<String, Die> {
 /// launchd plist. The program is the Rust daemon. Every other line matches
 /// `installService` in `bin/agent-vault-setup.js`, including a core soft
 /// limit of zero and ProcessType Adaptive.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn launchd_plist(
     program: &Path,
     vault: &Path,
@@ -1491,6 +1578,7 @@ pub(crate) fn launchd_plist(
 
 /// systemd unit. ExecStart is the Rust daemon with no trailing space.
 /// Hardening matches `installService` in `bin/agent-vault-setup.js`.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn systemd_unit(
     program: &Path,
     vault: &Path,
@@ -1539,6 +1627,7 @@ WantedBy=multi-user.target\n",
     )
 }
 
+#[cfg(unix)]
 fn install_service(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> Result<(), Die> {
     let program = daemon_program();
     let port = service_port(value(&ctx.args, "port"))?;
@@ -1577,6 +1666,7 @@ fn install_service(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> 
 
 /// Write a root-owned mode-0644 file. A dry run prints the path and writes
 /// nothing. `chown 0:0` matches `chownSync(path, 0, 0)` in the JS installer.
+#[cfg(unix)]
 fn write_root_file(ctx: &Ctx, path: &Path, body: &str) -> Result<(), Die> {
     if ctx.dry {
         say(&format!(
@@ -1597,6 +1687,7 @@ fn write_root_file(ctx: &Ctx, path: &Path, body: &str) -> Result<(), Die> {
 }
 
 /// Is the service currently known to launchd?
+#[cfg(unix)]
 fn service_loaded() -> bool {
     if !is_root() {
         return false;
@@ -1613,6 +1704,7 @@ fn service_loaded() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(unix)]
 fn sleep_ms(ms: u64) -> Result<(), Die> {
     let bin = resolve_bin("sleep").map_err(Die::msg)?;
     let _ = Command::new(bin)
@@ -1628,6 +1720,7 @@ fn sleep_ms(ms: u64) -> Result<(), Die> {
 /// `launchctl bootout` returns before the job is actually gone, so an
 /// immediate bootstrap fails. Waiting, then kickstart when it is still
 /// registered, is what makes a reinstall reliable.
+#[cfg(unix)]
 fn bootstrap_launchd(ctx: &Ctx) -> Result<(), Die> {
     if ctx.dry {
         say(&format!(
@@ -1719,6 +1812,7 @@ fn bootstrap_launchd(ctx: &Ctx) -> Result<(), Die> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn install(ctx: &Ctx) -> Result<(), Die> {
     install_recording(ctx).map(|_| ())
 }
@@ -1728,6 +1822,7 @@ fn install(ctx: &Ctx) -> Result<(), Die> {
 /// did not run. `save_step` is greater than `service_step` when `save_state`
 /// ran after `install_service`.
 #[cfg(test)]
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn dry_run_recorded_install(from: &Path) -> Result<RecordedInstall, Die> {
     std::env::remove_var("AGENT_VAULT_SETUP_DRY_ROOT");
     let _skip_host = SkipHostState::arm();
@@ -1755,6 +1850,7 @@ pub(crate) fn dry_run_recorded_install(from: &Path) -> Result<RecordedInstall, D
     })
 }
 
+#[cfg(unix)]
 fn install_recording(ctx: &Ctx) -> Result<InstallState, Die> {
     require_root(ctx)?;
     if value(&ctx.args, "use-node").is_some() {
@@ -1836,6 +1932,7 @@ fn install_recording(ctx: &Ctx) -> Result<InstallState, Die> {
     Ok(state)
 }
 
+#[cfg(unix)]
 fn uninstall(ctx: &Ctx) -> Result<(), Die> {
     require_root(ctx)?;
     let purge = flag(&ctx.args, "purge");
@@ -1931,6 +2028,7 @@ fn uninstall(ctx: &Ctx) -> Result<(), Die> {
 
 /// The path a retired vault moves to. It is a sibling of the install root,
 /// never a child of it.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn retired_vault_path() -> PathBuf {
     let root = root_dir();
     let parent = root.parent().unwrap_or(Path::new("/"));
@@ -1941,6 +2039,7 @@ pub(crate) fn retired_vault_path() -> PathBuf {
     parent.join(format!("agent-vault-retired-{millis}"))
 }
 
+#[cfg(unix)]
 fn status(_ctx: &Ctx) -> Result<(), Die> {
     let installed = state_path().is_file();
     say(&format!("\n{}\n", paint("1", "agent-vault system install")));
@@ -2039,8 +2138,783 @@ fn help() {
     ));
 }
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+// ------------------------------------------------------------- Windows
+// The Windows installer: `%ProgramFiles%\agent-vault\bin`, a service named
+// `agent-vault` under its virtual account, and the vault in
+// `%ProgramData%\agent-vault\vault` with a service-only DACL. The one
+// privileged step runs elevated; without elevation it prints the exact
+// command, as the Unix path does without a terminal (docs/windows.md).
+
+#[cfg(windows)]
+fn win_dispatch(argv: &[String]) -> Result<(), Die> {
+    if argv.iter().any(|a| a == "--version" || a == "-V") {
+        say(&format!("agent-vault-setup {}", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    let ctx = Ctx {
+        args: argv.to_vec(),
+        dry: flag(argv, "dry-run"),
+        verb: verb_of(argv),
+    };
+    match ctx.verb.as_str() {
+        "install" => win_install(&ctx),
+        "uninstall" => win_uninstall(&ctx),
+        "status" => win_status(&ctx),
+        _ => {
+            help();
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_require_elevated(ctx: &Ctx) -> Result<(), Die> {
+    if ctx.dry || is_root() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-vault.exe"));
+    let entry = if exe
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("agent-vault-setup"))
+    {
+        ""
+    } else {
+        " system-setup"
+    };
+    Err(Die::new(
+        "this must run in an elevated shell.",
+        format!(
+            "open an elevated PowerShell and run: & '{}'{entry} {}",
+            exe.display().to_string().replace('\'', "''"),
+            ctx.args
+                .iter()
+                .map(|arg| format!("'{}'", arg.replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    ))
+}
+
+#[cfg(windows)]
+fn win_tool(name: &str) -> Result<PathBuf, Die> {
+    use av_store::mlock::winacl::{system_folder, SystemFolder};
+    Ok(system_folder(SystemFolder::System)?.join(name))
+}
+
+#[cfg(windows)]
+fn win_service_error(error: windows_service::Error) -> Die {
+    match error {
+        windows_service::Error::Winapi(error) => Die::from(error),
+        error => Die::msg(error.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn win_wait_for(
+    service: &windows_service::service::Service,
+    desired: windows_service::service::ServiceState,
+) -> Result<(), Die> {
+    use windows_service::service::ServiceState;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let status = service.query_status().map_err(win_service_error)?;
+        if status.current_state == desired {
+            return Ok(());
+        }
+        if status.current_state == ServiceState::Stopped {
+            return Err(Die::msg(format!(
+                "agent-vault stopped with {:?}",
+                status.exit_code
+            )));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Die::msg(format!("agent-vault did not reach {desired:?}")));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(windows)]
+fn win_source_bin_dir(ctx: &Ctx) -> Result<PathBuf, Die> {
+    let exe = std::env::current_exe().map_err(Die::from)?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(from) = value(&ctx.args, "from") {
+        let f = PathBuf::from(from);
+        candidates.push(f.join("bin"));
+        candidates.push(f);
+    } else if let Some(parent) = exe.parent() {
+        candidates.push(parent.to_path_buf());
+        candidates.push(parent.join("bin"));
+        if let Some(up) = parent.parent() {
+            candidates.push(up.join("bin"));
+            candidates.push(up.to_path_buf());
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|d| d.join("agent-vault-daemon.exe").is_file())
+        .ok_or_else(|| {
+            Die::msg("cannot find agent-vault-daemon.exe beside this installer or in --from")
+        })
+}
+
+#[cfg(windows)]
+fn win_locations() -> Result<(PathBuf, PathBuf), Die> {
+    use av_store::mlock::winacl::{system_folder, SystemFolder};
+    let root = system_folder(SystemFolder::ProgramFiles)?.join("agent-vault");
+    let vault = system_folder(SystemFolder::ProgramData)?
+        .join("agent-vault")
+        .join("vault");
+    Ok((root, vault))
+}
+
+#[cfg(windows)]
+fn win_install(ctx: &Ctx) -> Result<(), Die> {
+    win_require_elevated(ctx)?;
+    let (root, vault) = win_locations()?;
+    let bin_dir = root.join("bin");
+    let enrolled_name = value(&ctx.args, "user")
+        .map(str::to_string)
+        .or_else(|| std::env::var("USERNAME").ok())
+        .unwrap_or_else(|| "user".into());
+    let port = service_port(value(&ctx.args, "port"))?;
+    let daemon_exe = bin_dir.join("agent-vault-daemon.exe");
+    let binpath = format!("\"{}\" --service", daemon_exe.display());
+    let data_root = vault
+        .parent()
+        .ok_or_else(|| Die::msg("invalid system vault path"))?;
+    if ctx.dry && root.join("state.json").is_file() {
+        say("would stage both replacement binaries under the protected install tree");
+        say("would stop agent-vault, swap the bin directory, and restart the service");
+        say("would restore the previous binaries and restart if the upgrade fails");
+        return Ok(());
+    }
+    if ctx.dry {
+        say(&format!(
+            "would create {} owned by Administrators and grant users read/execute",
+            root.display()
+        ));
+        say(&format!(
+            "would copy agent-vault.exe and agent-vault-daemon.exe into {}",
+            bin_dir.display()
+        ));
+        say(&format!(
+            "would register and start the service under NT SERVICE\\agent-vault: {binpath}"
+        ));
+        say("would configure automatic startup and failure restart delays");
+        say(&format!(
+            "would secure {} and create {} accessible only to the service and SYSTEM",
+            data_root.display(),
+            vault.display()
+        ));
+        say(&format!("would configure the service registry with vault path, port {port}, and the SID for {enrolled_name}"));
+        say(&format!(
+            "would write {}",
+            root.join("state.json").display()
+        ));
+        return Ok(());
+    }
+    let src = win_source_bin_dir(ctx)?;
+    let enrolled_sid = match value(&ctx.args, "user") {
+        Some(user) => av_store::mlock::winacl::sid_for_account(user),
+        None => av_store::mlock::winacl::current_user_sid(),
+    }
+    .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
+    if win_existing_dir(&root, &WIN_INSTALL_ACES)? {
+        return win_upgrade(ctx, &root, &src);
+    }
+
+    use av_store::mlock::winacl::{create_secured_dir, service_sid};
+    let mut rollback = WinInstallRollback::default();
+    use windows_service::service::{
+        ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceType,
+    };
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let manager =
+        ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CREATE_SERVICE)
+            .map_err(win_service_error)?;
+    let mut info = ServiceInfo {
+        name: "agent-vault".into(),
+        display_name: "agent-vault".into(),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: ServiceStartType::OnDemand,
+        error_control: ServiceErrorControl::Normal,
+        executable_path: daemon_exe,
+        launch_arguments: vec!["--service".into()],
+        dependencies: Vec::new(),
+        account_name: Some(r"NT SERVICE\agent-vault".into()),
+        account_password: None,
+    };
+    let service = manager
+        .create_service(
+            &info,
+            ServiceAccess::START
+                | ServiceAccess::QUERY_STATUS
+                | ServiceAccess::CHANGE_CONFIG
+                | ServiceAccess::STOP
+                | ServiceAccess::DELETE,
+        )
+        .map_err(win_service_error)?;
+    rollback.service = Some(service);
+    let service_sid = service_sid("agent-vault")
+        .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
+    let has_data = win_existing_dir(data_root, &win_data_aces(&service_sid))?;
+    let has_vault = has_data && win_existing_vault(&vault, &service_sid)?;
+    create_secured_dir(&root, WIN_INSTALL_DACL)?;
+    rollback.root = Some(root.clone());
+    win_copy_bins(&src, &bin_dir)?;
+    step(
+        ctx,
+        &format!("installed the binaries in {}", bin_dir.display()),
+    );
+
+    if !has_data {
+        create_secured_dir(
+            data_root,
+            &format!("O:BAD:P(A;OICI;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{service_sid})"),
+        )?;
+        rollback.data_root = Some(data_root.to_path_buf());
+    }
+    if !has_vault {
+        create_secured_dir(&vault, &win_vault_dacl(&service_sid))?;
+        rollback.vault = Some(vault.clone());
+    }
+    step(
+        ctx,
+        &format!(
+            "created {} for the service account and SYSTEM",
+            vault.display()
+        ),
+    );
+    // The service's environment lives with its SCM key, as a launchd plist
+    // or a systemd unit carries it on Unix.
+    let reg_bin = win_tool("reg.exe")?;
+    let env_value = format!(
+        "AV_VAULT_DIR={}\\0AV_ENROLLED_SID={}\\0AV_PORT={}",
+        vault.display(),
+        enrolled_sid,
+        port
+    );
+    let st = Command::new(reg_bin)
+        .args([
+            "add",
+            r"HKLM\SYSTEM\CurrentControlSet\Services\agent-vault",
+            "/v",
+            "Environment",
+            "/t",
+            "REG_MULTI_SZ",
+            "/d",
+            &env_value,
+            "/f",
+        ])
+        .status()
+        .map_err(Die::from)?;
+    if !st.success() {
+        return Err(Die::msg("reg add for the service environment failed"));
+    }
+    let state = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "enrolled_user": enrolled_name,
+        "enrolled_sid": enrolled_sid,
+    });
+    std::fs::write(root.join("state.json"), state.to_string())?;
+    step(ctx, &format!("enrolled {enrolled_name}"));
+    let service = rollback.service.as_ref().expect("registered service");
+    win_restart_policy(service)?;
+    info.start_type = ServiceStartType::AutoStart;
+    service.change_config(&info).map_err(win_service_error)?;
+    win_start(service)?;
+    rollback.complete = true;
+    step(ctx, "started the service");
+    Ok(())
+}
+
+#[cfg(windows)]
+const WIN_INSTALL_DACL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+#[cfg(windows)]
+const WIN_FULL: u32 = 0x1f01ff;
+#[cfg(windows)]
+const WIN_READ_EXECUTE: u32 = 0x1200a9;
+#[cfg(windows)]
+const WIN_INSTALL_ACES: [(&str, u32, u8); 3] = [
+    ("S-1-5-18", WIN_FULL, 3),
+    ("S-1-5-32-544", WIN_FULL, 3),
+    ("S-1-5-32-545", WIN_READ_EXECUTE, 3),
+];
+
+#[cfg(windows)]
+fn win_data_aces(service_sid: &str) -> [(&str, u32, u8); 3] {
+    [
+        ("S-1-5-18", WIN_FULL, 3),
+        ("S-1-5-32-544", WIN_FULL, 0),
+        (service_sid, WIN_READ_EXECUTE, 0),
+    ]
+}
+
+#[cfg(windows)]
+fn win_vault_aces(service_sid: &str) -> [(&str, u32, u8); 2] {
+    [("S-1-5-18", WIN_FULL, 3), (service_sid, WIN_FULL, 3)]
+}
+
+#[cfg(windows)]
+fn win_vault_dacl(service_sid: &str) -> String {
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})")
+}
+
+#[cfg(windows)]
+fn win_existing_vault(path: &Path, service_sid: &str) -> Result<bool, Die> {
+    // The caller has already checked the protected ProgramData parent.
+    // The inherited access rules exclude anyone who could replace the vault.
+    win_check_dir(
+        path,
+        &win_vault_aces(service_sid),
+        &["S-1-5-32-544", "S-1-5-18", service_sid],
+        |path| av_store::mlock::winacl::directory_owner_below_trusted_parent(path).map(Some),
+    )
+}
+
+#[cfg(windows)]
+fn win_existing_dir(path: &Path, aces: &[(&str, u32, u8)]) -> Result<bool, Die> {
+    win_check_dir(path, aces, &["S-1-5-32-544"], |path| {
+        Ok(av_store::mlock::winacl::directory_owner(path))
+    })
+}
+
+#[cfg(windows)]
+fn win_check_dir(
+    path: &Path,
+    aces: &[(&str, u32, u8)],
+    trusted_owners: &[&str],
+    owner: impl FnOnce(&Path) -> std::io::Result<Option<String>>,
+) -> Result<bool, Die> {
+    use av_store::mlock::winacl::dacl_matches_aces;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !av_store::platform::is_link(&meta) => {
+            if !owner(path)?
+                .as_deref()
+                .is_some_and(|sid| trusted_owners.contains(&sid))
+            {
+                return Err(Die::msg(format!(
+                    "refusing an untrusted existing directory at {}: unexpected owner",
+                    path.display()
+                )));
+            }
+            if !dacl_matches_aces(path, aces)? {
+                return Err(Die::msg(format!(
+                    "refusing an untrusted existing directory at {}: unexpected DACL",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Ok(_) => Err(Die::msg(format!(
+            "refusing an untrusted existing directory at {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Die::from(error)),
+    }
+}
+
+#[cfg(windows)]
+fn win_copy_bins(src: &Path, bin_dir: &Path) -> Result<(), Die> {
+    std::fs::create_dir(bin_dir)?;
+    for name in ["agent-vault.exe", "agent-vault-daemon.exe"] {
+        let from = src.join(name);
+        if !std::fs::symlink_metadata(&from)?.is_file() {
+            return Err(Die::msg(format!(
+                "expected a regular binary at {}",
+                from.display()
+            )));
+        }
+        // Create a fresh file under the protected tree. Copying only its
+        // bytes ensures its ACL comes from this directory, not the ZIP.
+        let mut source = std::fs::OpenOptions::new();
+        source.read(true);
+        let mut source = av_store::platform::open_options_private(&mut source).open(from)?;
+        if av_store::platform::is_link(&source.metadata()?) {
+            return Err(Die::msg("the source binary is a reparse point"));
+        }
+        let mut target = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(bin_dir.join(name))?;
+        std::io::copy(&mut source, &mut target)?;
+        target.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_start(service: &windows_service::service::Service) -> Result<(), Die> {
+    service.start::<&str>(&[]).map_err(win_service_error)?;
+    win_wait_for(service, windows_service::service::ServiceState::Running)
+}
+
+#[cfg(windows)]
+fn win_stop(service: &windows_service::service::Service) -> Result<(), Die> {
+    use windows_service::service::ServiceState;
+    let status = service.query_status().map_err(win_service_error)?;
+    if status.current_state != ServiceState::Stopped {
+        if status.current_state != ServiceState::StopPending {
+            service.stop().map_err(win_service_error)?;
+        }
+        win_wait_for(service, ServiceState::Stopped)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_restart_policy(service: &windows_service::service::Service) -> Result<(), Die> {
+    use windows_service::service::{
+        ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    };
+    let actions = [2, 5, 15].map(|delay| ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: std::time::Duration::from_secs(delay),
+    });
+    service
+        .update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(std::time::Duration::from_secs(86400)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(actions.to_vec()),
+        })
+        .map_err(win_service_error)
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WinInstallRollback {
+    root: Option<PathBuf>,
+    data_root: Option<PathBuf>,
+    vault: Option<PathBuf>,
+    service: Option<windows_service::service::Service>,
+    complete: bool,
+}
+
+#[cfg(windows)]
+impl Drop for WinInstallRollback {
+    fn drop(&mut self) {
+        if self.complete {
+            return;
+        }
+        if let Some(service) = self.service.take() {
+            if let Err(error) =
+                win_stop(&service).and_then(|()| service.delete().map_err(win_service_error))
+            {
+                eprintln!(
+                    "could not roll back the service registration: {}",
+                    error.message
+                );
+                return;
+            }
+        }
+        for path in [&self.vault, &self.data_root, &self.root]
+            .into_iter()
+            .flatten()
+        {
+            if let Err(error) = std::fs::remove_dir_all(path) {
+                eprintln!(
+                    "could not remove {} during rollback: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_move_bin(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if matches!(error.raw_os_error(), Some(5 | 32))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_upgrade(ctx: &Ctx, root: &Path, src: &Path) -> Result<(), Die> {
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let exe = std::fs::canonicalize(std::env::current_exe()?)?;
+    if exe.starts_with(std::fs::canonicalize(root)?) {
+        return Err(Die::msg(
+            "run the upgrade from the extracted release, outside the installed tree",
+        ));
+    }
+    let state_path = root.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path)?)
+        .map_err(|error| Die::msg(format!("cannot read the installed state: {error}")))?;
+    if value(&ctx.args, "port").is_some() {
+        return Err(Die::msg("upgrades preserve the service port"));
+    }
+    if let Some(user) = value(&ctx.args, "user") {
+        let sid = av_store::mlock::winacl::sid_for_account(user)?;
+        if state
+            .get("enrolled_sid")
+            .and_then(serde_json::Value::as_str)
+            != Some(sid.as_str())
+        {
+            return Err(Die::msg("upgrades preserve the enrolled user"));
+        }
+    }
+    state
+        .as_object_mut()
+        .ok_or_else(|| Die::msg("installed state is not an object"))?
+        .insert("version".into(), env!("CARGO_PKG_VERSION").into());
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(win_service_error)?;
+    let service = manager
+        .open_service(
+            "agent-vault",
+            ServiceAccess::START
+                | ServiceAccess::STOP
+                | ServiceAccess::QUERY_STATUS
+                | ServiceAccess::CHANGE_CONFIG,
+        )
+        .map_err(win_service_error)?;
+    // Stage both binaries before taking the service down. Keep the old
+    // directory until SCM reports that the replacement is running.
+    let stage = tempfile::Builder::new()
+        .prefix(".upgrade-")
+        .tempdir_in(root)?;
+    let new = stage.path().join("new");
+    let old = stage.path().join("old");
+    let bin = root.join("bin");
+    let new_state = stage.path().join("state.json");
+    std::fs::write(&new_state, state.to_string())?;
+    win_copy_bins(src, &new)?;
+    win_restart_policy(&service)?;
+    win_stop(&service)?;
+    if let Err(error) = win_move_bin(&bin, &old) {
+        win_start(&service)?;
+        return Err(Die::from(error));
+    }
+    let mut switched = false;
+    let result = (|| {
+        std::fs::rename(&new, &bin)?;
+        switched = true;
+        win_start(&service)?;
+        std::fs::rename(&new_state, &state_path)?;
+        Ok::<(), Die>(())
+    })();
+    if let Err(error) = result {
+        let rollback = (|| -> Result<(), Die> {
+            win_stop(&service)?;
+            if switched {
+                win_move_bin(&bin, &new)?;
+            }
+            std::fs::rename(&old, &bin)?;
+            win_start(&service)
+        })();
+        if let Err(rollback) = rollback {
+            let recovery = stage.keep();
+            return Err(Die::msg(format!(
+                "upgrade failed ({}); rollback failed ({}); recovery files are in {}",
+                error.message,
+                rollback.message,
+                recovery.display()
+            )));
+        }
+        return Err(error);
+    }
+    step(ctx, "updated the binaries and restarted the service");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
+    win_require_elevated(ctx)?;
+    let (root, vault) = win_locations()?;
+    let purge = flag(&ctx.args, "purge");
+    if ctx.dry {
+        say("would stop and delete the service agent-vault");
+        say(&format!("would remove {}", root.display()));
+        if purge {
+            say(&format!("would delete the vault at {}", vault.display()));
+        }
+        return Ok(());
+    }
+    if std::fs::canonicalize(&root)
+        .ok()
+        .zip(std::fs::canonicalize(std::env::current_exe()?).ok())
+        .is_some_and(|(root, exe)| exe.starts_with(root))
+    {
+        return Err(Die::msg(
+            "run uninstall from the extracted release, outside the installed tree",
+        ));
+    }
+    let has_install = win_existing_dir(&root, &WIN_INSTALL_ACES)?;
+    let delete_vault = if purge {
+        let sid = av_store::mlock::winacl::service_sid("agent-vault")?;
+        let data_root = vault
+            .parent()
+            .ok_or_else(|| Die::msg("invalid system vault path"))?;
+        win_existing_dir(data_root, &win_data_aces(&sid))? && win_existing_vault(&vault, &sid)?
+    } else {
+        false
+    };
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(win_service_error)?;
+    match manager.open_service(
+        "agent-vault",
+        ServiceAccess::STOP | ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE,
+    ) {
+        Ok(service) => {
+            win_stop(&service)?;
+            service.delete().map_err(win_service_error)?;
+        }
+        Err(windows_service::Error::Winapi(error))
+            if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {}
+        Err(error) => return Err(win_service_error(error)),
+    }
+    step(ctx, "removed the service agent-vault");
+    if delete_vault {
+        std::fs::remove_dir_all(&vault)?;
+        step(ctx, "deleted the vault and every credential in it");
+    }
+    if has_install {
+        std::fs::remove_dir_all(&root)?;
+    }
+    step(ctx, "removed the install tree");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_status(_ctx: &Ctx) -> Result<(), Die> {
+    say(&format!("\n{}\n", paint("1", "agent-vault system install")));
+    let installed = state_path().is_file();
+    say(&format!(
+        "  {}  {}",
+        if installed {
+            paint("32", "ok  ")
+        } else {
+            paint("33", "not installed")
+        },
+        state_path().display()
+    ));
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let status = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service("agent-vault", ServiceAccess::QUERY_STATUS))
+        .and_then(|service| service.query_status());
+    match status {
+        Ok(status) => say(&format!("  service agent-vault {:?}", status.current_state)),
+        Err(error) => say(&format!(
+            "  service agent-vault: {}",
+            win_service_error(error).message
+        )),
+    }
+    let vault = vault_dir();
+    if vault.exists() {
+        let ok = av_store::mlock::winacl::service_sid("agent-vault")
+            .and_then(|sid| av_store::mlock::winacl::dacl_admits(&vault, &sid))
+            .unwrap_or(false);
+        say(&format!(
+            "  {}  vault {} {}",
+            if ok {
+                paint("32", "ok  ")
+            } else {
+                paint("33", "warn")
+            },
+            vault.display(),
+            if ok {
+                "admits the service account"
+            } else {
+                "does not admit the service account"
+            }
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn an_untrusted_existing_install_directory_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!win_existing_dir(&dir.path().join("missing"), &[]).unwrap());
+    assert!(matches!(win_existing_dir(dir.path(), &[]), Err(error)
+        if error.message.contains("untrusted existing directory")));
+
+    let link = dir.path().join("junction");
+    let cmd = win_tool("cmd.exe").unwrap();
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(dir.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(matches!(win_existing_dir(&link, &[]), Err(error)
+        if error.message.contains("untrusted existing directory")));
+    std::fs::remove_dir(link).unwrap();
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn retained_directories_require_both_a_trusted_owner_and_exact_access() {
+    use av_store::mlock::winacl::{create_secured_dir, current_user_sid};
+    if !is_root() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let owner = current_user_sid().unwrap();
+    let planted = temp.path().join("planted");
+    create_secured_dir(
+        &planted,
+        &format!("O:{owner}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"),
+    )
+    .unwrap();
+    assert!(
+        matches!(win_existing_dir(&planted, &WIN_INSTALL_ACES), Err(error)
+        if error.message.contains("unexpected owner"))
+    );
+    let protected = temp.path().join("protected");
+    create_secured_dir(&protected, WIN_INSTALL_DACL).unwrap();
+    assert!(win_existing_dir(&protected, &WIN_INSTALL_ACES).unwrap());
+    assert!(matches!(win_existing_dir(&protected, &[]), Err(error)
+        if error.message.contains("unexpected DACL")));
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn installed_directories_have_protected_admin_owned_acls() {
+    use av_store::mlock::winacl::{create_secured_dir, dacl_matches_aces, directory_owner};
+    if !is_root() {
+        return; // Setting BUILTIN Administrators as owner requires elevation.
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("install");
+    create_secured_dir(&root, WIN_INSTALL_DACL).unwrap();
+    assert_eq!(directory_owner(&root).as_deref(), Some("S-1-5-32-544"));
+    assert!(dacl_matches_aces(&root, &WIN_INSTALL_ACES).unwrap());
+
+    let vault = temp.path().join("vault");
+    let user = av_store::mlock::winacl::current_user_sid().unwrap();
+    create_secured_dir(&vault, &win_vault_dacl(&user)).unwrap();
+    assert_eq!(directory_owner(&vault).as_deref(), Some("S-1-5-32-544"));
+    assert!(dacl_matches_aces(&vault, &win_vault_aces(&user)).unwrap());
+}

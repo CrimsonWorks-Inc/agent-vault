@@ -325,6 +325,7 @@ fn elevation_names_infinite_and_unreadable_grants() {
     assert!(crate::commands::elevation_of(&bad).contains(&"approval_auto_writes"));
 }
 
+#[cfg(unix)] // The Windows installer uses the Windows system directory API.
 #[test]
 fn resolve_bin_is_absolute_and_refuses_path_fallback() {
     for cmd in ["id", "launchctl", "chmod", "sleep", "curl", "setfacl"] {
@@ -346,6 +347,7 @@ fn resolve_bin_is_absolute_and_refuses_path_fallback() {
     assert!(err.contains("not in the allow-list"), "{err}");
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn copy_dereference_writes_the_target_bytes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -362,6 +364,7 @@ fn copy_dereference_writes_the_target_bytes() {
         .is_symlink());
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn self_install_and_systemd_restart_and_from_probe() {
     assert!(crate::setup::refuses_self_install(
@@ -395,6 +398,7 @@ fn self_install_and_systemd_restart_and_from_probe() {
     );
 }
 
+#[cfg(unix)] // The Unix upgrade uses a separate privileged installer.
 #[test]
 fn upgrade_print_only_names_an_installer_and_source_install_app_accepts() {
     let tmp = tempfile::tempdir().unwrap();
@@ -561,6 +565,7 @@ fn checkout_root_refuses_the_installed_app() {
     assert_eq!(found, checkout);
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn exe_outside_the_checkout_is_not_a_debug_installer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -579,6 +584,7 @@ fn exe_outside_the_checkout_is_not_a_debug_installer() {
     ));
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn copy_rust_bins_copies_the_checkout_release_not_the_running_binary() {
     let tmp = tempfile::tempdir().unwrap();
@@ -598,6 +604,7 @@ fn copy_rust_bins_copies_the_checkout_release_not_the_running_binary() {
     }
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn install_dry_run_records_and_saves_state() {
     let tmp = tempfile::tempdir().unwrap();
@@ -653,6 +660,7 @@ fn install_dry_run_records_and_saves_state() {
     );
 }
 
+#[cfg(unix)] // mkfifo and O_NONBLOCK describe Unix FIFO behavior.
 #[test]
 fn append_refuses_a_fifo_without_hanging() {
     let tmp = tempfile::tempdir().unwrap();
@@ -679,6 +687,7 @@ fn append_refuses_a_fifo_without_hanging() {
     assert!(err.contains("is not a regular file"), "{err}");
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn retired_vault_path_is_outside_the_install_root() {
     let retired = crate::setup::retired_vault_path();
@@ -850,6 +859,7 @@ fn env_file_refuses_an_existing_path() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn force_refuses_a_symlink() {
     let tmp = tempfile::tempdir().unwrap();
@@ -866,6 +876,7 @@ fn force_refuses_a_symlink() {
     assert_eq!(std::fs::read_to_string(&real).unwrap(), "secret");
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn append_tightens_the_mode_to_0600() {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -958,6 +969,7 @@ fn watch_json_uses_cleaned_fields() {
     assert_eq!(data.get("id").and_then(|v| v.as_str()), Some("id1"));
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn notify_script_passes_text_as_argv() {
     let script = crate::watch::macos_notify_script().join("\n");
@@ -1655,6 +1667,7 @@ fn fresh_presence_without_a_factor_says_to_set_one() {
     assert!(next.contains("agent-vault passphrase set"), "{next}");
 }
 
+#[cfg(unix)] // Windows process exits do not carry Unix signals.
 #[test]
 fn exec_reports_a_signal_as_a_failure_and_a_missing_binary_as_an_error() {
     let killed = std::process::Command::new("sh")
@@ -1776,6 +1789,7 @@ fn watch_shows_an_id_once() {
     assert!(crate::watch::first_time(&mut seen, "req-2"));
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn append_refuses_a_fifo_a_reader_is_waiting_on() {
     use std::io::Read;
@@ -1804,6 +1818,7 @@ fn append_refuses_a_fifo_a_reader_is_waiting_on() {
     }
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn write_refuses_a_fifo_with_and_without_force() {
     use std::os::unix::fs::FileTypeExt;
@@ -1852,6 +1867,7 @@ fn socket_read_timeout_matches_the_js_client() {
     assert!(crate::http_client::socket_read_timeout().is_none());
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn utf8_pair_drops_a_non_utf8_value() {
     use std::os::unix::ffi::OsStrExt;
@@ -1882,6 +1898,7 @@ fn service_port_rejects_anything_but_an_integer_port() {
     assert!(crate::setup::service_port(Some("80\nInjected=yes")).is_err());
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn launchd_plist_matches_the_js_template() {
     let program = std::path::Path::new("/opt/bin/agent-vault-daemon");
@@ -1918,6 +1935,7 @@ fn launchd_plist_matches_the_js_template() {
     assert_eq!(got, expected);
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn systemd_unit_matches_the_js_template() {
     let program = std::path::Path::new("/opt/bin/agent-vault-daemon");
@@ -1961,6 +1979,7 @@ WantedBy=multi-user.target
     assert_eq!(got, expected);
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn state_document_keeps_the_js_key_order() {
     let doc = crate::setup::state_document(&[("dir".into(), "/tmp/app".into())], 1, None);
@@ -1978,6 +1997,7 @@ fn state_document_keeps_the_js_key_order() {
     );
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn delete_recorded_removes_files_and_leaves_the_vault() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2001,6 +2021,7 @@ fn delete_recorded_removes_files_and_leaves_the_vault() {
     assert_eq!(planned.len(), 2);
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn require_regular_daemon_rejects_a_missing_file_and_a_symlink() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2014,6 +2035,7 @@ fn require_regular_daemon_rejects_a_missing_file_and_a_symlink() {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn refuses_self_install_treats_var_and_private_var_as_the_same_directory() {
     let spelled = std::path::Path::new("/var/db/agent-vault/app");
@@ -2023,6 +2045,7 @@ fn refuses_self_install_treats_var_and_private_var_as_the_same_directory() {
 }
 
 /// A release directory (a download or a Homebrew keg): the three binaries.
+#[cfg(unix)] // The fixture models the Unix archive layout.
 fn release_dir(root: &std::path::Path) -> std::path::PathBuf {
     let dir = root.join("agent-vault-0.3.0/bin");
     std::fs::create_dir_all(&dir).unwrap();
@@ -2032,6 +2055,7 @@ fn release_dir(root: &std::path::Path) -> std::path::PathBuf {
     dir
 }
 
+#[cfg(unix)] // Exercises Unix service, filesystem or notifier behavior.
 #[test]
 fn a_release_directory_is_an_install_source_and_links_resolve_to_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2097,6 +2121,7 @@ fn a_release_directory_is_an_install_source_and_links_resolve_to_it() {
     );
 }
 
+#[cfg(unix)] // The Unix upgrade uses a separate privileged installer.
 #[test]
 fn upgrade_from_a_release_directory_names_the_root_owned_installer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2360,7 +2385,10 @@ fn challenge_mode_sends_nothing_that_changes_anything() {
     crate::prepare(&argv).unwrap();
     let ctx = crate::Context {
         json: true,
+        #[cfg(unix)]
         socket: std::path::PathBuf::from("/nonexistent/agent-vault/control.sock"),
+        #[cfg(windows)]
+        socket: std::path::PathBuf::from(format!(r"\\.\pipe\av-missing-{}", std::process::id())),
         color: false,
     };
     let rt = tokio::runtime::Builder::new_current_thread()

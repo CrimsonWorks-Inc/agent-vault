@@ -106,6 +106,9 @@ const ASSET_BYTES_MAX: usize = 32 * 1024 * 1024;
 /// Construction options. Ports `new UiServer(socketPath, opts)`.
 #[derive(Debug, Clone, Default)]
 pub struct UiServerOptions {
+    /// Expected Windows control-pipe server SID. Defaults to the current user.
+    #[cfg(windows)]
+    pub server_sid: Option<String>,
     /// Port (0 picks one).
     pub port: u16,
     /// Idle exit; default [`IDLE_EXIT_MS`].
@@ -189,6 +192,7 @@ pub fn embedded_dist() -> Option<Dist> {
 /// `loadDist(distDir)`: nothing outside dist is read, no symlink is
 /// followed, and a file must be the one that was opened.
 pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let refuse = |what: String| {
         std::io::Error::other(format!(
@@ -204,7 +208,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let Some(top) = kind(dist_dir)? else {
         return Ok(None);
     };
-    if top.file_type().is_symlink() {
+    if av_store::platform::is_link(&top) {
         return Err(refuse("the dist directory is a symlink".into()));
     }
     if !top.is_dir() {
@@ -213,19 +217,32 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let root = std::fs::canonicalize(dist_dir)?;
     let read_inside = |p: &Path| -> std::io::Result<Vec<u8>> {
         use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(p)
-            .map_err(|e| {
-                if e.raw_os_error() == Some(libc::ELOOP) {
-                    refuse(format!("{} is a symlink", p.display()))
-                } else {
-                    e
-                }
-            })?;
+        let mut oo = std::fs::OpenOptions::new();
+        oo.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(unix)]
+        let mut f = oo.open(p).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                return refuse(format!("{} is a symlink", p.display()));
+            }
+            e
+        })?;
+        #[cfg(windows)]
+        let mut f = {
+            av_store::platform::open_options_private(&mut oo);
+            oo.open(p)?
+        };
         let opened = f.metadata()?;
+        // A Windows open without following reparse points can return a
+        // handle to the link itself. Inspect the actual opened object.
+        #[cfg(windows)]
+        if av_store::platform::is_link(&opened) {
+            return Err(refuse(format!("{} is a symlink", p.display())));
+        }
         if !opened.is_file() {
             return Err(refuse(format!("{} is not a regular file", p.display())));
         }
@@ -233,8 +250,16 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
         if !real.starts_with(&root) || real == root {
             return Err(refuse(format!("{} is outside dist", p.display())));
         }
+        #[cfg(unix)]
         let named = std::fs::metadata(&real)?;
+        #[cfg(unix)]
         if named.dev() != opened.dev() || named.ino() != opened.ino() {
+            return Err(refuse(format!("{} changed while it was read", p.display())));
+        }
+        #[cfg(windows)]
+        if av_store::mlock::winacl::file_identity(&f)?
+            != av_store::mlock::winacl::file_identity(&std::fs::File::open(&real)?)?
+        {
             return Err(refuse(format!("{} changed while it was read", p.display())));
         }
         let mut out = Vec::new();
@@ -245,7 +270,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let Some(ik) = kind(&index_path)? else {
         return Ok(None);
     };
-    if ik.file_type().is_symlink() {
+    if av_store::platform::is_link(&ik) {
         return Err(refuse("index.html is a symlink".into()));
     }
     if !ik.is_file() {
@@ -254,7 +279,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let index = read_inside(&index_path)?;
     let assets_dir = dist_dir.join("assets");
     let ak = kind(&assets_dir)?;
-    if ak.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+    if ak.as_ref().is_some_and(av_store::platform::is_link) {
         return Err(refuse("the assets directory is a symlink".into()));
     }
     if ak.as_ref().is_some_and(|m| !m.is_dir()) {
@@ -468,6 +493,8 @@ struct State {
 
 struct Inner {
     socket_path: PathBuf,
+    #[cfg(windows)]
+    server_sid: String,
     state_path: PathBuf,
     idle_ms: u64,
     cli: String,
@@ -512,6 +539,10 @@ impl UiServer {
         });
         let inner = Arc::new(Inner {
             socket_path: socket_path.to_path_buf(),
+            #[cfg(windows)]
+            server_sid: opts
+                .server_sid
+                .map_or_else(crate::peercred::current_user_sid, Ok)?,
             state_path,
             idle_ms: opts.idle_ms.unwrap_or(IDLE_EXIT_MS),
             cli: opts.cli.clone().unwrap_or_else(|| "agent-vault".into()),
@@ -837,18 +868,23 @@ impl UiServer {
         let payload = body
             .filter(|b| !b.is_null())
             .map(|b| js_stringify(&b).into_bytes());
-        let stream = tokio::net::UnixStream::connect(&self.inner.socket_path)
-            .await
-            .map_err(|e| {
-                UiErr::new(
-                    503,
-                    format!(
-                        "connect {} {}",
-                        io_code(&e),
-                        self.inner.socket_path.display()
-                    ),
-                )
-            })?;
+        #[cfg(unix)]
+        let connection = tokio::net::UnixStream::connect(&self.inner.socket_path).await;
+        #[cfg(windows)]
+        let connection = crate::peercred::connect_pipe_async(
+            &crate::peercred::pipe_for_path(&self.inner.socket_path),
+            &self.inner.server_sid,
+        );
+        let stream = connection.map_err(|e| {
+            UiErr::new(
+                503,
+                format!(
+                    "connect {} {}",
+                    io_code(&e),
+                    self.inner.socket_path.display()
+                ),
+            )
+        })?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake::<
             _,
             http_body_util::Full<hyper::body::Bytes>,
@@ -2095,4 +2131,64 @@ mod tests {
         assert_eq!(asset_type("x.JS"), Some("text/javascript; charset=utf-8"));
         assert_eq!(asset_type("x.html"), None);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_ui_dist_refuses_a_junction() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = dir.path().join("junction");
+    let cmd = av_store::mlock::winacl::system_folder(av_store::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    std::fs::write(target.join("index.html"), "fixture").unwrap();
+    assert!(load_dist(&target).unwrap().is_some());
+    assert!(
+        matches!(load_dist(&link), Err(error) if error.to_string().contains("dist directory is a symlink"))
+    );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_ui_dist_refuses_reparse_points_for_index_and_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let dist = dir.path().join("dist");
+    let target = dir.path().join("target");
+    std::fs::create_dir(&dist).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let cmd = av_store::mlock::winacl::system_folder(av_store::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    let junction = |path: &Path| {
+        assert!(std::process::Command::new(&cmd)
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(path)
+            .arg(&target)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    let index = dist.join("index.html");
+    junction(&index);
+    assert!(
+        matches!(load_dist(&dist), Err(error) if error.to_string().contains("index.html is a symlink"))
+    );
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, "fixture").unwrap();
+
+    junction(&dist.join("assets"));
+    assert!(
+        matches!(load_dist(&dist), Err(error) if error.to_string().contains("the assets directory is a symlink"))
+    );
 }

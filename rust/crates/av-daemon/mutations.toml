@@ -1388,26 +1388,29 @@ to = '''        let (pathname, query) = crate::http::parse_target(&raw_url, &sel
 [[mutation]]
 name = 'U2 fix3: a dist directory that is a symlink is followed'
 file = "src/ui/server.rs"
-from = '''    if top.file_type().is_symlink() {
+from = '''    if av_store::platform::is_link(&top) {
         return Err(refuse("the dist directory is a symlink".into()));
     }'''
 to = ''
+target = "unix"
 
 [[mutation]]
 name = 'U2 fix3: an index.html that is a symlink is followed'
 file = "src/ui/server.rs"
-from = '''    if ik.file_type().is_symlink() {
+from = '''    if av_store::platform::is_link(&ik) {
         return Err(refuse("index.html is a symlink".into()));
     }'''
 to = ''
+target = "unix"
 
 [[mutation]]
 name = 'U2 fix3: an assets directory that is a symlink is read through'
 file = "src/ui/server.rs"
-from = '''    if ak.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+from = '''    if ak.as_ref().is_some_and(av_store::platform::is_link) {
         return Err(refuse("the assets directory is a symlink".into()));
     }'''
 to = ''
+target = "unix"
 
 [[mutation]]
 name = "U3 fix4: the page's old kind read passes its own limit to the daemon"
@@ -3368,3 +3371,117 @@ file = "src/mcp.rs"
 from = '''        .map_or(0.0, |n| n.min(MAX_WAIT_SECONDS as f64));'''
 to = '''        .map_or(0.0, |n| n);'''
 test = "tests::waiting"
+
+[[mutation]]
+name = "the control pipe accepts a client whose SID is not the enrolled user"
+file = "src/listen.rs"
+from = 'Ok(sid) if sid == enrolled'
+to = 'Ok(_)'
+test = "a_client_with_a_different_sid_does_not_reach_the_handler"
+target = "windows"
+
+[[mutation]]
+name = "the control pipe is created without refusing a squatter that owns the name first"
+file = "src/peercred.rs"
+from = '.first_pipe_instance(first)'
+to = '.first_pipe_instance(first && !first)'
+test = "a_first_instance_refuses_a_name_already_owned"
+target = "windows"
+
+[[mutation]]
+name = "a client sends to a control pipe whose server is not the daemon"
+file = "src/peercred.rs"
+from = '    if pipe_owner_sid(file.as_raw_handle())? != expected {'
+to = '    if pipe_owner_sid(file.as_raw_handle())? != expected && expected.is_empty() {'
+test = "a_pipe_refuses_a_squatter_before_sending_data"
+target = "windows"
+
+[[mutation]]
+name = "the pipe DACL grants authenticated users data access"
+file = "src/peercred.rs"
+from = '    let mut aces = String::new();'
+to = '    let mut aces = String::from("(A;;0x120083;;;AU)");'
+test = "a_pipe_refuses_a_client_omitted_from_its_dacl"
+target = "windows"
+
+[[mutation]]
+name = "the control pipe accepts a nonlocal or nonflat endpoint"
+file = "src/peercred.rs"
+from = '''if !av_store::mlock::winacl::is_local_control_pipe(name) {'''
+to = '''if !av_store::mlock::winacl::is_local_control_pipe(name) && name.is_empty() {'''
+test = "only_local_flat_pipe_names_are_accepted"
+target = "windows"
+
+[[mutation]]
+name = "the control pipe accepts remote clients"
+file = "src/peercred.rs"
+from = '''fn reject_remote_control_clients() -> bool {
+    true'''
+to = '''fn reject_remote_control_clients() -> bool {
+    false'''
+test = "control_pipe_creation_requests_remote_client_rejection"
+target = "windows"
+
+[[mutation]]
+name = "the control client supplies an impersonatable token"
+file = "src/peercred.rs"
+from = '''.security_qos_flags(SECURITY_IDENTIFICATION)'''
+to = '''.security_qos_flags(windows_sys::Win32::Storage::FileSystem::SECURITY_IMPERSONATION)'''
+test = "the_control_client_supplies_an_identification_only_token"
+target = "windows"
+
+[[mutation]]
+name = "the enrolled user can create another pipe instance"
+file = "src/peercred.rs"
+from = '''let access = if index == 0 { "GA" } else { "0x120083" };'''
+to = '''let access = if index == 0 { "GA" } else { "GA" };'''
+test = "the_enrolled_client_may_connect_but_cannot_create_an_instance"
+target = "windows"
+
+[[mutation]]
+name = "the service accepts the wrong account"
+file = "src/lib.rs"
+from = '''if actual == expected)'''
+to = '''if !actual.is_empty() && !expected.is_empty())'''
+test = "service_start_requires_its_virtual_account_and_a_valid_enrollment"
+target = "windows"
+
+[[mutation]]
+name = "the service accepts invalid enrollment"
+file = "src/lib.rs"
+from = '''enrolled.is_some_and(|sid| peercred::validate_sid(sid).is_ok())'''
+to = '''enrolled.is_some()'''
+test = "service_start_requires_its_virtual_account_and_a_valid_enrollment"
+target = "windows"
+
+[[mutation]]
+name = "the daemon loads TLS keys with a public DACL"
+file = "src/tls.rs"
+from = '''if !av_store::mlock::winacl::dacl_is_private(key)? {'''
+to = '''if !av_store::mlock::winacl::dacl_is_private(key)? && key.as_os_str().is_empty() {'''
+test = "a_tls_key_with_a_public_dacl_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "the Windows UI follows a dist directory junction"
+file = "src/ui/server.rs"
+from = '''if av_store::platform::is_link(&top) {'''
+to = '''if av_store::platform::is_link(&top) && !dist_dir.exists() {'''
+test = "a_ui_dist_refuses_a_junction"
+target = "windows"
+
+[[mutation]]
+name = "the Windows UI follows a reparse point placed at its index file"
+file = "src/ui/server.rs"
+from = 'if av_store::platform::is_link(&ik) {'
+to = 'if av_store::platform::is_link(&ik) && !index_path.exists() {'
+test = "a_ui_dist_refuses_reparse_points_for_index_and_assets"
+target = "windows"
+
+[[mutation]]
+name = "the Windows UI follows an assets directory junction"
+file = "src/ui/server.rs"
+from = 'if ak.as_ref().is_some_and(av_store::platform::is_link) {'
+to = 'if ak.as_ref().is_some_and(av_store::platform::is_link) && !assets_dir.exists() {'
+test = "a_ui_dist_refuses_reparse_points_for_index_and_assets"
+target = "windows"

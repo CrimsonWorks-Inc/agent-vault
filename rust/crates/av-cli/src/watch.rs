@@ -1,11 +1,12 @@
 //! `agent-vault watch`: follow the daemon's pending stream and notify.
 //! Ports `src/cli/watch.js`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 use av_core::errors::Exit;
@@ -128,8 +129,25 @@ fn fail(message: impl Into<String>, exit: Exit) -> CliError {
     }
 }
 
-async fn http_get_stream(path: &PathBuf) -> std::io::Result<UnixStream> {
+/// The control stream: a Unix socket on Unix, the named pipe on Windows.
+/// Both carry the same HTTP, so the rest of watch does not care.
+#[cfg(unix)]
+type ControlStream = UnixStream;
+
+/// Windows control stream.
+#[cfg(windows)]
+type ControlStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+async fn http_get_stream(path: &Path) -> std::io::Result<ControlStream> {
+    #[cfg(unix)]
     let mut stream = UnixStream::connect(path).await?;
+    #[cfg(windows)]
+    let mut stream = {
+        av_daemon::peercred::connect_pipe_async(
+            &path.to_string_lossy(),
+            &crate::http_client::expected_server_sid()?,
+        )?
+    };
     let req = b"GET /v1/pending/stream HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n";
     stream.write_all(req).await?;
     stream.flush().await?;
@@ -202,6 +220,7 @@ pub(crate) fn stream_refusal(status: u16, problem: &Value) -> CliError {
 /// invocation in `src/cli/watch.js`. Only macOS runs it; the unit test runs
 /// everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(unix)] // The script is used by the macOS notifier and Unix tests.
 pub(crate) fn macos_notify_script() -> &'static [&'static str] {
     &[
         "-e",
@@ -215,6 +234,9 @@ pub(crate) fn macos_notify_script() -> &'static [&'static str] {
 }
 
 fn notify_desktop(text: &str) {
+    #[cfg(windows)] // The companion owns native Windows notifications.
+    let _ = text;
+    #[cfg(unix)]
     let text = text.to_string();
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]

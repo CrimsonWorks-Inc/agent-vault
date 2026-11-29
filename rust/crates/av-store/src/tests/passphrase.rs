@@ -238,6 +238,7 @@ fn a_failed_unlock_leaves_nothing_half_open() {
     assert_eq!(code_of(r.reveal_field(&id, "token")), "AV_LOCKED");
 }
 
+#[cfg(unix)] // Exercises Unix socket or filesystem mode semantics.
 #[test]
 fn a_permissive_vault_file_is_reset_to_0600_on_open() {
     // Ports "a leftover temp file cannot hand the vault a permissive mode":

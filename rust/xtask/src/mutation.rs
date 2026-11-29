@@ -9,6 +9,7 @@
 //! from = "secure_delete = ON"              # must appear exactly once
 //! to   = "secure_delete = OFF"
 //! test = "pragmas"                         # optional `cargo test` name filter
+//! target = "windows"                       # optional platform family
 //! ```
 //!
 //! For every entry the swap is made in a temporary copy of `rust/` (plus the
@@ -34,6 +35,7 @@ pub struct Options {
     only: Vec<String>,
     keep: bool,
     scoped: bool,
+    platform_only: bool,
 }
 
 impl Options {
@@ -44,6 +46,7 @@ impl Options {
             match a.as_str() {
                 "--keep" => o.keep = true,
                 "--scoped" => o.scoped = true,
+                "--platform-only" => o.platform_only = true,
                 "--only" => o.only.push(it.next().ok_or("--only needs a name")?.clone()),
                 s if s.starts_with("--only=") => o.only.push(s["--only=".len()..].to_string()),
                 other => return Err(format!("unknown option `{other}`")),
@@ -63,6 +66,7 @@ struct Mutation {
     from: String,
     to: String,
     test: Option<String>,
+    target: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,6 +108,18 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         }
         mutations.retain(|m| opts.only.contains(&m.name));
     }
+    let selected = mutations.len();
+    mutations.retain(|m| match m.target.as_deref() {
+        Some(target) => target == std::env::consts::FAMILY,
+        None => !opts.platform_only,
+    });
+    println!(
+        "mutation: skipped {} entries outside the requested host scope",
+        selected - mutations.len()
+    );
+    if opts.platform_only && mutations.is_empty() {
+        return Err("no entries explicitly target this host platform".into());
+    }
     if mutations.is_empty() {
         println!("mutation: no entries in crates/*/mutations.toml");
         return Ok(true);
@@ -133,33 +149,60 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
     );
 
     // The unmutated tree has to be green, or every mutant looks caught.
-    let base_log = logs.join("baseline.log");
-    match cargo_test(&tree, &target, None, None, timeout, &base_log)? {
-        Outcome::Missed => {} // tests passed: the baseline is green
-        other => {
-            return Err(format!(
-                "the unmutated tests are not green ({other:?}); fix them first. Log: {}",
-                base_log.display()
-            ))
+    let settings = (timeout, opts.platform_only);
+    if opts.platform_only {
+        // Run all filtered baselines before editing any file. Each crate
+        // then compiles once for the baseline, not once per mutation.
+        let mut tested = BTreeSet::new();
+        for (i, m) in mutations.iter().enumerate() {
+            let filter = m.test.as_deref().ok_or_else(|| {
+                format!("platform mutation '{}' needs a unit test filter", m.name)
+            })?;
+            if !tested.insert((m.crate_name.as_str(), filter)) {
+                continue;
+            }
+            let baseline = logs.join(format!("{i:03}-baseline.log"));
+            let outcome = cargo_test(
+                &tree,
+                &target,
+                Some(&m.crate_name),
+                Some(filter),
+                settings,
+                &baseline,
+            )?;
+            check_baseline(outcome, &baseline)?;
         }
+    } else {
+        let base_log = logs.join("baseline.log");
+        check_baseline(
+            cargo_test(&tree, &target, None, None, settings, &base_log)?,
+            &base_log,
+        )?;
     }
 
     let mut bad = 0usize;
     for (i, m) in mutations.iter().enumerate() {
+        let filter = m.test.as_deref();
+        let package = (opts.scoped || opts.platform_only).then_some(m.crate_name.as_str());
         let path = tree.join(&m.rel_file);
         let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mutated = original.replacen(&m.from, &m.to, 1);
+        // Validate and apply the same anchors in LF and CRLF checkouts.
+        // The exact original bytes are restored after the trial.
+        let mutated = original.replace("\r\n", "\n").replacen(&m.from, &m.to, 1);
         fs::write(&path, &mutated).map_err(|e| format!("{}: {e}", path.display()))?;
         let log = logs.join(format!("{i:03}.log"));
         let started = Instant::now();
-        let package = opts.scoped.then_some(m.crate_name.as_str());
-        let result = cargo_test(&tree, &target, package, m.test.as_deref(), timeout, &log);
+        let result = cargo_test(&tree, &target, package, filter, settings, &log);
         // Restore before anything else, even if the run itself errored.
         fs::write(&path, &original).map_err(|e| format!("{}: {e}", path.display()))?;
         let outcome = result?;
         let secs = started.elapsed().as_secs();
         let label = match outcome {
             Outcome::Caught => "caught".to_string(),
+            Outcome::CaughtTimeout if opts.platform_only => {
+                bad += 1;
+                format!("INVALID: timed out (log: {})", log.display())
+            }
             Outcome::CaughtTimeout => format!("caught (timed out after {}s)", timeout.as_secs()),
             Outcome::Missed => {
                 bad += 1;
@@ -174,6 +217,12 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
             }
         };
         println!("  [{}] {}: {label}  ({secs}s)", m.crate_name, m.name);
+        if opts.platform_only && outcome == Outcome::DoesNotCompile {
+            eprintln!(
+                "{}",
+                fs::read_to_string(&log).map_err(|error| error.to_string())?
+            );
+        }
     }
 
     let caught = mutations.len() - bad;
@@ -185,6 +234,17 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         println!("mutation: rerun with --keep to inspect the logs");
     }
     Ok(bad == 0)
+}
+
+fn check_baseline(outcome: Outcome, log: &Path) -> Result<(), String> {
+    if outcome == Outcome::Missed {
+        return Ok(());
+    }
+    let output = fs::read_to_string(log).map_err(|error| error.to_string())?;
+    Err(format!(
+        "the unmutated test did not pass ({outcome:?}). Log: {}\n{output}",
+        log.display(),
+    ))
 }
 
 /// Read and validate every `crates/*/mutations.toml`.
@@ -207,7 +267,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
         let toml_path = dir.join("mutations.toml");
         let src =
             fs::read_to_string(&toml_path).map_err(|e| format!("{}: {e}", toml_path.display()))?;
-        let entries = toml_lite::parse_tables(&src, "mutation")
+        let entries = toml_lite::parse_tables(&src.replace("\r\n", "\n"), "mutation")
             .map_err(|e| format!("{}: {e}", toml_path.display()))?;
         for entry in entries {
             let at = format!("{}:{}", toml_path.display(), entry.line);
@@ -219,7 +279,10 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
                     .ok_or_else(|| format!("{at}: missing `{k}`"))
             };
             for k in entry.fields.keys() {
-                if !matches!(k.as_str(), "name" | "file" | "from" | "to" | "test") {
+                if !matches!(
+                    k.as_str(),
+                    "name" | "file" | "from" | "to" | "test" | "target"
+                ) {
                     return Err(format!("{at}: unknown key `{k}`"));
                 }
             }
@@ -230,7 +293,14 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
                 from: get("from")?,
                 to: get("to")?,
                 test: entry.fields.get("test").cloned(),
+                target: entry.fields.get("target").cloned(),
             };
+            if m.target
+                .as_deref()
+                .is_some_and(|target| !matches!(target, "unix" | "windows"))
+            {
+                return Err(format!("{at}: `target` must be unix or windows"));
+            }
             if m.from.is_empty() || m.from == m.to {
                 return Err(format!(
                     "{at}: `from` must be non-empty and differ from `to`"
@@ -242,7 +312,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
             let file = root.join(&m.rel_file);
             let text =
                 fs::read_to_string(&file).map_err(|e| format!("{at}: {}: {e}", file.display()))?;
-            let n = text.matches(m.from.as_str()).count();
+            let n = text.replace("\r\n", "\n").matches(m.from.as_str()).count();
             if n != 1 {
                 return Err(format!(
                     "{at}: `from` must appear exactly once in {}, found {n}; the entry is stale",
@@ -281,7 +351,7 @@ fn cargo_test(
     target: &Path,
     package: Option<&str>,
     filter: Option<&str>,
-    timeout: Duration,
+    (timeout, lib_only): (Duration, bool),
     log: &Path,
 ) -> Result<Outcome, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -296,9 +366,16 @@ fn cargo_test(
         Ok((Stdio::from(f), Stdio::from(g)))
     };
 
+    let args = |no_run| {
+        let mut args = cargo_test_args(package, no_run);
+        if lib_only {
+            args.extend(["--lib".into(), "--locked".into()]);
+        }
+        args
+    };
     let (o, e) = logf()?;
     let built = Command::new(&cargo)
-        .args(cargo_test_args(package, true))
+        .args(args(true))
         .current_dir(tree)
         .env("CARGO_TARGET_DIR", target)
         .env("CARGO_BUILD_JOBS", &jobs)
@@ -312,7 +389,7 @@ fn cargo_test(
 
     let (o, e) = logf()?;
     let mut cmd = Command::new(&cargo);
-    cmd.args(cargo_test_args(package, false));
+    cmd.args(args(false));
     if let Some(f) = filter {
         cmd.args(["--", f]);
     }
@@ -327,6 +404,19 @@ fn cargo_test(
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if lib_only {
+                let output = fs::read_to_string(log).map_err(|error| error.to_string())?;
+                if !output.lines().any(|line| {
+                    line.strip_prefix("running ")
+                        .and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok())
+                        .is_some_and(|n| n > 0)
+                }) {
+                    return Err(format!(
+                        "no matching tests ran. Log: {}\n{output}",
+                        log.display()
+                    ));
+                }
+            }
             return Ok(if status.success() {
                 Outcome::Missed
             } else {

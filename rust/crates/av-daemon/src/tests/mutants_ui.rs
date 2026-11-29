@@ -295,6 +295,7 @@ fn withheld_keys_are_dropped_under_every_spelling() {
 /// directory that is a symlink is followed', 'U2 fix3: an index.html that is
 /// a symlink is followed', 'U2 fix3: an assets directory that is a symlink is
 /// read through'.
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_or_linked_bundle_is_refused() {
     let d = tempfile::tempdir().unwrap();
@@ -650,15 +651,11 @@ type Canned = std::sync::Arc<std::sync::Mutex<(u16, Value)>>;
 async fn stubbed_ui() -> (Ui, SoftKey, Canned) {
     let (base, k, _) = signed_ui().await;
     let canned: Canned = std::sync::Arc::new(std::sync::Mutex::new((200, json!({}))));
-    let sockdir = tempfile::Builder::new()
-        .prefix("avs")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let sockdir = tempfile::Builder::new().prefix("avs").tempdir().unwrap();
     let sock = sockdir.path().join("c.sock");
-    let listener = crate::listen::bind_unix(&sock).unwrap();
     let d = base._w.daemon.clone();
     let c2 = canned.clone();
-    tokio::spawn(crate::listen::serve_unix(listener, None, move |req| {
+    super::ui::spawn_control(&sock, move |req| {
         let (d, c) = (d.clone(), c2.clone());
         async move {
             if req.method == "POST" && req.target == "/v1/sessions" {
@@ -671,9 +668,10 @@ async fn stubbed_ui() -> (Ui, SoftKey, Canned) {
             }
             d.on_control(req).await
         }
-    }));
+    });
     let distdir = tempfile::tempdir().unwrap();
     dist(distdir.path());
+    #[cfg(unix)] // Only the Unix fixture creates the symlink.
     std::fs::remove_file(distdir.path().join("assets/link.js")).unwrap();
     // The same port as the UI the origin was registered for is not needed:
     // register this one too.
