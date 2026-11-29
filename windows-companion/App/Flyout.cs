@@ -386,7 +386,7 @@ internal sealed class Flyout : Window
                         _ => sections[i].Label
                     };
                     if (name == "Keys" && state.Keys?.Count(key => key.Stopped || key.Health == Health.Problem || key.Expiring) is > 0 and var problems)
-                        summary += $"  ·  {problems} need attention";
+                        summary += problems == 1 ? "  ·  1 needs attention" : $"  ·  {problems} need attention";
                     output.Add(new($"section/{name}", summary, () => Navigate(name), DrillIn: true));
                 }
             foreach (var row in menu.Where(row => state.Reach != Reach.Up || row.Action?.Kind is ActionKind.StartSession or ActionKind.AddKey or ActionKind.TestKeys))
