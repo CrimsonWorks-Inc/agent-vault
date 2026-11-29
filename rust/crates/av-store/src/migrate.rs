@@ -169,22 +169,20 @@ pub fn js_daemon_running(dir: &Path) -> bool {
 /// [`js_daemon_running`] with an explicit `AV_RUN_DIR`, so a test can name a
 /// socket without changing the process environment.
 pub fn js_daemon_running_with(dir: &Path, av_run_dir: Option<&OsStr>) -> bool {
-    daemon_socket_candidates(dir, av_run_dir)
+    #[cfg(unix)]
+    return daemon_socket_candidates(dir, av_run_dir)
         .iter()
-        .any(|p| daemon_socket_live(p))
-}
-
-/// Whether a control endpoint at `p` answers. On Windows the control
-/// channel is a named pipe, so existence of the pipe path is the probe.
-#[cfg(unix)]
-fn daemon_socket_live(p: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(p).is_ok()
-}
-
-/// Windows counterpart of the Unix socket probe.
-#[cfg(windows)]
-fn daemon_socket_live(p: &Path) -> bool {
-    p.exists()
+        .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
+    #[cfg(windows)]
+    {
+        // Legacy releases had no Windows transport. A live Rust daemon on
+        // the control pipe can still be using the target of a migration.
+        let _ = (dir, av_run_dir);
+        let pipe = std::env::var_os("AV_PIPE")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| r"\\.\pipe\agent-vault".into());
+        crate::mlock::winacl::control_pipe_exists(&pipe)
+    }
 }
 
 /// Every control socket a migrate of `dir` must treat as the live daemon.

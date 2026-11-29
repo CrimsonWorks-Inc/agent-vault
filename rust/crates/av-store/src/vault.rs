@@ -2614,7 +2614,8 @@ impl Vault {
             let mut ko = std::fs::OpenOptions::new();
             ko.write(true).create(true).truncate(true);
             let mut f = crate::platform::open_options_private(&mut ko).open(&kp)?;
-            let _ = crate::platform::set_file_private(&kp);
+            #[cfg(windows)]
+            crate::platform::set_file_private(&kp)?;
             f.write_all(device_key.expose())?;
             f.sync_all()?;
         }

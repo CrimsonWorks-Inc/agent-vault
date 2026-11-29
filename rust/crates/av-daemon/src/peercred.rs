@@ -212,7 +212,7 @@ fn sid_of_token(token: windows_sys::Win32::Foundation::HANDLE) -> std::io::Resul
         if len == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let mut buf = vec![0u8; len as usize];
+        let mut buf = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
         if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) == 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -389,7 +389,7 @@ pub(crate) fn create_pipe(
     let mut aces = String::new();
     for (index, sid) in sids.iter().enumerate() {
         validate_sid(sid)?;
-        let access = if index == 0 { "GA" } else { "0x100003" };
+        let access = if index == 0 { "GA" } else { "0x100083" };
         aces.push_str(&format!("(A;;{access};;;{sid})"));
     }
     let sddl: Vec<u16> = format!("D:P{aces}").encode_utf16().chain([0]).collect();
@@ -461,16 +461,29 @@ fn validate_pipe_name(name: &str) -> std::io::Result<()> {
 fn open_control_pipe(name: &str, flags: u32) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-        SYNCHRONIZE,
+        FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION, SYNCHRONIZE,
     };
 
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+
     validate_pipe_name(name)?;
-    std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.access_mode(FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
         .share_mode(0)
-        .custom_flags(flags | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-        .open(name)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .custom_flags(flags);
+    match opts.open(name) {
+        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: the local pipe name is NUL-terminated.
+            if unsafe { WaitNamedPipeW(wide.as_ptr(), 100) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            opts.open(name)
+        }
+        result => result,
+    }
 }
 
 #[cfg(windows)]

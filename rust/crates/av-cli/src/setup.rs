@@ -269,7 +269,9 @@ fn step(ctx: &Ctx, text: &str) {
 }
 
 const SERVICE_USER: &str = "_agentvault";
+#[cfg(unix)] // Unix service and install-tree management.
 const CLIENT_GROUP: &str = "_agentvault_users";
+#[cfg(unix)] // Unix service and install-tree management.
 const LAUNCHD_LABEL: &str = "com.agentvault.daemon";
 
 fn is_mac() -> bool {
@@ -306,12 +308,6 @@ fn vault_dir() -> PathBuf {
     }
 }
 
-#[cfg(windows)]
-fn run_dir() -> PathBuf {
-    // No run dir on Windows; the pipe name stands in for it.
-    PathBuf::from(crate::pipe_name())
-}
-
 #[cfg(unix)]
 fn run_dir() -> PathBuf {
     if is_mac() {
@@ -321,6 +317,7 @@ fn run_dir() -> PathBuf {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn app_dir() -> PathBuf {
     root_dir().join("app")
 }
@@ -329,15 +326,19 @@ fn state_path() -> PathBuf {
     root_dir().join("state.json")
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn plist_path() -> PathBuf {
     PathBuf::from("/Library/LaunchDaemons").join(format!("{LAUNCHD_LABEL}.plist"))
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 const SYSTEMD_UNIT: &str = "/etc/systemd/system/agent-vault.service";
 
 /// Fixed environment for every privileged helper. PATH is not inherited.
+#[cfg(unix)] // Unix service and install-tree management.
 const SAFE_ENV_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn safe_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert("PATH".into(), SAFE_ENV_PATH.into());
@@ -349,11 +350,11 @@ fn safe_env() -> HashMap<String, String> {
 fn bin_candidates(cmd: &str) -> Option<&'static [&'static str]> {
     #[cfg(windows)]
     {
-        return Some(match cmd {
+        Some(match cmd {
             "sc" => &[r"C:\Windows\System32\sc.exe"],
             "reg" => &[r"C:\Windows\System32\reg.exe"],
             _ => return None,
-        });
+        })
     }
     #[cfg(unix)]
     Some(match cmd {
@@ -390,10 +391,12 @@ pub(crate) fn resolve_bin(cmd: &str) -> Result<PathBuf, String> {
     ))
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn run(ctx: &Ctx, cmd: &str, args: &[&str]) -> Result<String, Die> {
     run_opts(ctx, cmd, args, false)
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn run_opts(ctx: &Ctx, cmd: &str, args: &[&str], allow_fail: bool) -> Result<String, Die> {
     if ctx.dry {
         say(&format!(
@@ -441,10 +444,12 @@ fn current_uid() -> Option<u32> {
         .and_then(|text| text.trim().parse().ok())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn username() -> String {
     std::env::var("USER").unwrap_or_else(|_| "user".into())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn require_root(ctx: &Ctx) -> Result<(), Die> {
     // A dry run must be readable without sudo.
     if ctx.dry {
@@ -466,6 +471,7 @@ fn require_root(ctx: &Ctx) -> Result<(), Die> {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 struct Enrolled {
     name: String,
     uid: u32,
@@ -587,6 +593,7 @@ fn group_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
 
 /// One thing `record` noted, so uninstall can remove it. Field order matches
 /// the JS `{ kind, id }` object.
+#[cfg(unix)] // Unix service and install-tree management.
 struct CreatedItem {
     kind: String,
     id: String,
@@ -597,6 +604,7 @@ struct CreatedItem {
 /// persisted (empty when that call did not run); it is not part of the file.
 /// `service_step` and `save_step` order those two calls. `read_host_state`
 /// is set when `load_state` opened the real state file.
+#[cfg(unix)] // Unix service and install-tree management.
 struct InstallState {
     created: Vec<CreatedItem>,
     version: u32,
@@ -611,6 +619,7 @@ struct InstallState {
     read_host_state: bool,
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn empty_state() -> InstallState {
     InstallState {
         created: Vec::new(),
@@ -631,6 +640,7 @@ fn empty_state() -> InstallState {
 /// `service_step` and `save_step` are a process-wide counter, so
 /// `save_step > service_step` means `save_state` ran after `install_service`.
 #[cfg(test)]
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) struct RecordedInstall {
     pub created: Vec<(String, String)>,
     pub saved_ids: Vec<String>,
@@ -639,7 +649,7 @@ pub(crate) struct RecordedInstall {
     pub read_host_state: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 std::thread_local! {
     static SKIP_HOST_STATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -647,10 +657,10 @@ std::thread_local! {
 /// While this guard is alive, `load_state` does not open the host
 /// `state.json`. A machine that already has an install would otherwise
 /// make `save_state`-before-`install_service` look ordered.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 struct SkipHostState;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl SkipHostState {
     fn arm() -> Self {
         SKIP_HOST_STATE.with(|cell| cell.set(true));
@@ -658,7 +668,7 @@ impl SkipHostState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for SkipHostState {
     fn drop(&mut self) {
         SKIP_HOST_STATE.with(|cell| cell.set(false));
@@ -666,12 +676,14 @@ impl Drop for SkipHostState {
 }
 
 #[cfg(test)]
+#[cfg(unix)] // Unix service and install-tree management.
 fn next_install_step() -> u32 {
     use std::sync::atomic::{AtomicU32, Ordering};
     static STEP: AtomicU32 = AtomicU32::new(1);
     STEP.fetch_add(1, Ordering::SeqCst)
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn record(state: &mut InstallState, kind: &str, id: &str) {
     if !state
         .created
@@ -685,6 +697,7 @@ fn record(state: &mut InstallState, kind: &str, id: &str) {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn load_state() -> InstallState {
     #[cfg(test)]
     if SKIP_HOST_STATE.with(|cell| cell.get()) {
@@ -722,6 +735,7 @@ fn load_state() -> InstallState {
 
 /// `JSON.stringify(state, null, 2)`: `created`, then `version`, then
 /// `retired` when uninstall set it.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn state_document(
     created: &[(String, String)],
     version: u32,
@@ -746,6 +760,8 @@ pub(crate) fn state_document(
     serde_json::to_string_pretty(&serde_json::Value::Object(root)).unwrap_or_else(|_| "{}".into())
 }
 
+#[cfg(unix)] // Windows stores SCM registration state directly.
+#[cfg(unix)] // Unix service and install-tree management.
 fn save_state(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     // Recorded even on a dry run, so a test can see that install reached
     // this call after the service file was added to `created`.
@@ -768,6 +784,7 @@ fn save_state(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
 
 /// Remove recorded dirs (except the vault, which uninstall retired) and
 /// files. Returns the paths it removed or would remove.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn delete_recorded(dry: bool, items: &[(String, String)], vault: &Path) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     for (kind, id) in items.iter().rev() {
@@ -1104,6 +1121,7 @@ fn build_tree(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> Resul
     Ok(())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn checkout_from(ctx: &Ctx) -> Result<PathBuf, Die> {
     if let Some(from) = value(&ctx.args, "from") {
         return Ok(PathBuf::from(from)
@@ -1168,6 +1186,7 @@ pub(crate) fn canonical_prefix(path: &Path) -> PathBuf {
 /// True when installing `source` would delete or overwrite the source itself.
 /// Both sides are canonicalized. Equality, source-inside-app, and
 /// app-inside-source all refuse.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn refuses_self_install(source: &Path, app: &Path) -> bool {
     let source = canonical_prefix(source);
     let app = canonical_prefix(app);
@@ -1176,6 +1195,7 @@ pub(crate) fn refuses_self_install(source: &Path, app: &Path) -> bool {
 
 /// True when this process's executable resolves inside `app`. Deleting `app`
 /// would delete the binary that is doing the delete.
+#[cfg(unix)] // Unix service and install-tree management.
 fn binary_inside(app: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -1188,6 +1208,7 @@ fn binary_inside(app: &Path) -> bool {
 /// hint matches the checkout installer's. "Not the installed copy" is only
 /// the no-`--from` case. "Pass --from" is only right when the caller has
 /// not already passed it and is not already inside `app`.
+#[cfg(unix)] // Unix service and install-tree management.
 fn self_install_die(from_passed: bool, running_inside: bool) -> Die {
     let hint = if from_passed {
         "--from names the installed app; point it at your checkout."
@@ -1202,10 +1223,12 @@ fn self_install_die(from_passed: bool, running_inside: bool) -> Die {
 /// Being inside `app` refuses the install only when `--from` was not passed.
 /// With `--from`, the bytes come from that checkout's release directory, and
 /// unlinking this executable is harmless on Unix.
+#[cfg(unix)] // Unix service and install-tree management.
 fn blocks_binary_inside(inside: bool, from_passed: bool) -> bool {
     inside && !from_passed
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn refuse_self_install(ctx: &Ctx, source: &Path, app: &Path) -> Result<(), Die> {
     let from_passed = value(&ctx.args, "from").is_some();
     let inside = binary_inside(app);
@@ -1222,6 +1245,7 @@ fn refuse_self_install(ctx: &Ctx, source: &Path, app: &Path) -> Result<(), Die> 
 /// `app` is allowed when `--from` is a checkout outside `app`. The inside
 /// check runs before `checkout_from`, so the installed copy does not walk
 /// up to some other tree and report that instead.
+#[cfg(unix)] // Unix service and install-tree management.
 fn guard_install_source(ctx: &Ctx) -> Result<PathBuf, Die> {
     let app = app_dir();
     let from_passed = value(&ctx.args, "from").is_some();
@@ -1237,7 +1261,7 @@ fn guard_install_source(ctx: &Ctx) -> Result<PathBuf, Die> {
 /// into `app`. The root-owned installer lives inside `app`. That is allowed
 /// when `source` is a checkout outside it: the installed bytes are
 /// `<source>/rust/target/release`, not the running binary.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn install_app_accepts(installer: &Path, source: &Path, app: &Path) -> bool {
     if refuses_self_install(source, app) || !installer.is_file() {
         return false;
@@ -1261,6 +1285,7 @@ pub(crate) fn is_release_dir(dir: &Path) -> bool {
 }
 
 /// Where an install can come from: a checkout or a release directory.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn is_install_source(dir: &Path) -> bool {
     is_checkout(dir) || is_release_dir(dir)
 }
@@ -1275,6 +1300,7 @@ pub(crate) fn release_dir_of(source: &Path) -> PathBuf {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn install_app(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     let source = checkout_from(ctx)?;
     if !is_install_source(&source) {
@@ -1326,6 +1352,7 @@ fn install_app(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
 /// Release binaries of the `--from` checkout. The running installer may be
 /// an older binary; the files that get installed are these, not whatever
 /// sits beside `current_exe`.
+#[cfg(unix)] // Unix service and install-tree management.
 fn rust_release_dir(source: &Path) -> PathBuf {
     release_dir_of(source)
 }
@@ -1333,6 +1360,7 @@ fn rust_release_dir(source: &Path) -> PathBuf {
 /// The release directory must exist and its daemon must be a regular file.
 /// Checked before anything is deleted, including on a dry run: a missing
 /// daemon used to be discovered only after `app` was removed.
+#[cfg(unix)] // Unix service and install-tree management.
 fn require_release_daemon(checkout: &Path) -> Result<PathBuf, Die> {
     let dir = rust_release_dir(checkout);
     if !dir.is_dir() {
@@ -1351,6 +1379,7 @@ fn require_release_daemon(checkout: &Path) -> Result<PathBuf, Die> {
 
 /// True when `exe` is a build from `checkout` other than `rust/target/release`.
 /// The root-owned installer lives outside the checkout and is not this case.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn exe_is_checkout_debug_installer(exe: &Path, checkout: &Path) -> bool {
     let exe = canonical_prefix(exe);
     let checkout = canonical_prefix(checkout);
@@ -1358,6 +1387,7 @@ pub(crate) fn exe_is_checkout_debug_installer(exe: &Path, checkout: &Path) -> bo
     exe.starts_with(&checkout) && !exe.starts_with(&release)
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn warn_if_checkout_debug_installer(checkout: &Path) {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -1371,6 +1401,7 @@ fn warn_if_checkout_debug_installer(checkout: &Path) {
     }
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn copy_rust_bins(checkout: &Path, app: &Path) -> Result<(), Die> {
     let dir = require_release_daemon(checkout)?;
     let dest = app.join("bin");
@@ -1401,6 +1432,7 @@ pub(crate) fn copy_rust_bins(checkout: &Path, app: &Path) -> Result<(), Die> {
 /// The daemon binary must be a regular file. A symlink would leave the unit
 /// running code outside the root-owned tree; a missing file leaves the unit
 /// pointing at nothing.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn require_regular_daemon(src: &Path) -> Result<(), Die> {
     let meta = match std::fs::symlink_metadata(src) {
         Ok(meta) => meta,
@@ -1428,6 +1460,7 @@ pub(crate) fn require_regular_daemon(src: &Path) -> Result<(), Die> {
 
 /// Copy `src` onto `dst`, following links. A symlink becomes a regular file
 /// (or a directory) holding the target's bytes.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn copy_dereference(src: &Path, dst: &Path) -> Result<(), Die> {
     let meta = std::fs::symlink_metadata(src)?;
     if meta.file_type().is_symlink() {
@@ -1457,27 +1490,33 @@ pub(crate) fn copy_dereference(src: &Path, dst: &Path) -> Result<(), Die> {
 
 /// Drop setuid, setgid and the sticky bit. `std::fs::copy` keeps them for
 /// root, and `chmod -R go-w` does not clear them.
+#[cfg(unix)] // Unix service and install-tree management.
 fn strip_special_bits(path: &Path) -> Result<(), Die> {
     let meta = std::fs::metadata(path)?;
-    let mut perms = meta.permissions();
+    let perms = meta.permissions();
     #[cfg(unix)]
-    {
+    let perms = {
+        let mut perms = perms;
         use std::os::unix::fs::PermissionsExt;
         perms.set_mode(perms.mode() & !0o7000);
-    }
+        perms
+    };
     std::fs::set_permissions(path, perms)?;
     Ok(())
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn daemon_program() -> PathBuf {
     app_dir().join("bin").join("agent-vault-daemon")
 }
 
+#[cfg(unix)] // Unix service and install-tree management.
 fn installed_setup() -> PathBuf {
     app_dir().join("bin").join("agent-vault-setup")
 }
 
 /// systemd restarts the unit so a reinstall picks up the new binary.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn systemd_start_args() -> &'static [&'static str] {
     &["restart", "agent-vault.service"]
 }
@@ -1497,6 +1536,7 @@ pub(crate) fn service_port(raw: Option<&str>) -> Result<String, Die> {
 /// launchd plist. The program is the Rust daemon. Every other line matches
 /// `installService` in `bin/agent-vault-setup.js`, including a core soft
 /// limit of zero and ProcessType Adaptive.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn launchd_plist(
     program: &Path,
     vault: &Path,
@@ -1540,6 +1580,7 @@ pub(crate) fn launchd_plist(
 
 /// systemd unit. ExecStart is the Rust daemon with no trailing space.
 /// Hardening matches `installService` in `bin/agent-vault-setup.js`.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn systemd_unit(
     program: &Path,
     vault: &Path,
@@ -1783,6 +1824,7 @@ fn install(ctx: &Ctx) -> Result<(), Die> {
 /// did not run. `save_step` is greater than `service_step` when `save_state`
 /// ran after `install_service`.
 #[cfg(test)]
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn dry_run_recorded_install(from: &Path) -> Result<RecordedInstall, Die> {
     std::env::remove_var("AGENT_VAULT_SETUP_DRY_ROOT");
     let _skip_host = SkipHostState::arm();
@@ -1988,6 +2030,7 @@ fn uninstall(ctx: &Ctx) -> Result<(), Die> {
 
 /// The path a retired vault moves to. It is a sibling of the install root,
 /// never a child of it.
+#[cfg(unix)] // Unix service and install-tree management.
 pub(crate) fn retired_vault_path() -> PathBuf {
     let root = root_dir();
     let parent = root.parent().unwrap_or(Path::new("/"));
@@ -2097,6 +2140,7 @@ fn help() {
     ));
 }
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;

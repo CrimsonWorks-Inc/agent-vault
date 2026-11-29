@@ -55,6 +55,46 @@ pub fn run_from_env() -> Exit {
 /// the environment. `None` leaves a passphrase vault that cannot be opened
 /// locked, which is what a boot without the flag does.
 pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>) -> Exit {
+    run_daemon(
+        passphrase,
+        #[cfg(windows)]
+        None,
+    )
+}
+
+#[cfg(windows)]
+struct ServiceLifecycle {
+    stop: tokio::sync::oneshot::Receiver<()>,
+    ready: Box<dyn FnOnce()>,
+}
+
+/// Run as the virtual SCM account and shut down when the SCM signals stop.
+#[cfg(windows)]
+pub fn run_as_service(
+    stop: tokio::sync::oneshot::Receiver<()>,
+    ready: impl FnOnce() + 'static,
+) -> Exit {
+    if !matches!((peercred::current_user_sid(), peercred::service_user_sid()), (Ok(actual), Ok(expected)) if actual == expected)
+        || !std::env::var("AV_ENROLLED_SID").is_ok_and(|sid| peercred::validate_sid(&sid).is_ok())
+    {
+        eprintln!(
+            "agent-vault-daemon: the service requires its virtual account and a valid enrolled SID"
+        );
+        return Exit::Usage;
+    }
+    run_daemon(
+        None,
+        Some(ServiceLifecycle {
+            stop,
+            ready: Box::new(ready),
+        }),
+    )
+}
+
+fn run_daemon(
+    passphrase: Option<av_core::secret::SecretString>,
+    #[cfg(windows)] lifecycle: Option<ServiceLifecycle>,
+) -> Exit {
     if let Err(e) = peercred::disable_core_dumps() {
         eprintln!("agent-vault-daemon: could not turn off core dumps: {e}");
     }
@@ -115,6 +155,8 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
         enrolled,
         group,
         passphrase,
+        #[cfg(windows)]
+        lifecycle,
     ))
 }
 
@@ -125,6 +167,7 @@ async fn run(
     enrolled: Option<u32>,
     group: Option<String>,
     passphrase: Option<av_core::secret::SecretString>,
+    #[cfg(windows)] lifecycle: Option<ServiceLifecycle>,
 ) -> Exit {
     use av_store::vault::{CreateOptions, Vault};
     let db = vault_dir.join(av_store::vault::VAULT_DB_FILE);
@@ -150,6 +193,7 @@ async fn run(
         );
         return Exit::Failure;
     } else {
+        #[cfg(unix)]
         if let Err(e) = std::fs::create_dir_all(&vault_dir) {
             eprintln!(
                 "agent-vault-daemon: cannot create {}: {e}",
@@ -157,9 +201,8 @@ async fn run(
             );
             return Exit::Failure;
         }
-        {
-            let _ = av_store::platform::set_dir_private(&vault_dir);
-        }
+        #[cfg(unix)]
+        let _ = av_store::platform::set_dir_private(&vault_dir);
         match Vault::create(&vault_dir, CreateOptions::default()) {
             Ok(v) => (v, true),
             Err(e) => {
@@ -233,10 +276,11 @@ async fn run(
             _ = term.recv() => {}
         }
     }
-    // Windows: Ctrl-C in a console, or the service dispatcher stops the
-    // process; both end the same way.
     #[cfg(windows)]
-    {
+    if let Some(lifecycle) = lifecycle {
+        (lifecycle.ready)();
+        let _ = lifecycle.stop.await;
+    } else {
         let _ = tokio::signal::ctrl_c().await;
     }
     daemon.stop().await;

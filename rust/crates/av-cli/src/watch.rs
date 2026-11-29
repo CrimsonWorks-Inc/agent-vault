@@ -221,6 +221,7 @@ pub(crate) fn stream_refusal(status: u16, problem: &Value) -> CliError {
 /// invocation in `src/cli/watch.js`. Only macOS runs it; the unit test runs
 /// everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(unix)] // The script is used by the macOS notifier and Unix tests.
 pub(crate) fn macos_notify_script() -> &'static [&'static str] {
     &[
         "-e",
@@ -234,6 +235,9 @@ pub(crate) fn macos_notify_script() -> &'static [&'static str] {
 }
 
 fn notify_desktop(text: &str) {
+    #[cfg(windows)] // The companion owns native Windows notifications.
+    let _ = text;
+    #[cfg(unix)]
     let text = text.to_string();
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]

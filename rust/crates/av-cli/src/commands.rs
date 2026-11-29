@@ -471,20 +471,33 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
         }
         return Ok(0);
     }
+    #[cfg(windows)]
+    if !dev {
+        let installer = std::env::current_exe().map_err(|e| err(e.to_string(), Exit::Failure))?;
+        let mut command = format!(
+            "& '{}' system-setup install",
+            installer.display().to_string().replace('\'', "''")
+        );
+        if let Some(port) = port {
+            command.push_str(&format!(" --port {port}"));
+        }
+        if ctx.json {
+            ctx.out(None, &json!({ "mode": "system", "command": command, "installer": installer, "installed": false }));
+        } else {
+            if !print_only {
+                println!("Run this command in an elevated PowerShell:");
+            }
+            println!("{command}");
+        }
+        return Ok(0);
+    }
+    #[cfg(unix)]
     if !dev {
         let installer = setup_bin();
         let checkout = install_source()?;
         #[cfg(unix)]
         let mut cmd = format!(
             "sudo {} install --from {}",
-            installer.display(),
-            checkout.display()
-        );
-        // Windows: the one privileged step runs in an elevated shell; the
-        // command printed is the exact one to run there.
-        #[cfg(windows)]
-        let mut cmd = format!(
-            "\"{}\" install --from \"{}\"",
             installer.display(),
             checkout.display()
         );
@@ -550,8 +563,7 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
         );
         return Ok(0);
     }
-    std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
-    let _ = av_store::platform::set_dir_private(&dir);
+    av_store::platform::create_dir_private(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
     let passphrase = if boolean_flag(args.passphrase.then_some(""), "passphrase")? {
         Some(ctx.read_secret("passphrase: ")?)
     } else {
@@ -2226,7 +2238,7 @@ fn inspect_target(path: &Path) -> &'static str {
             };
             // Windows: no uid; a regular file that is not a symlink.
             #[cfg(windows)]
-            let owned = !meta.file_type().is_symlink();
+            let owned = av_store::mlock::winacl::owns_regular_file(path);
             if meta.file_type().is_file() && owned {
                 "file"
             } else {
@@ -3679,11 +3691,15 @@ pub async fn ui(ctx: &Context, args: &UiArgs, hash: &str) -> Outcome {
             )
         );
         if !args.no_open {
+            #[cfg(windows)]
+            let _ = Command::new(r"C:\Windows\explorer.exe").arg(&url).spawn();
+            #[cfg(unix)]
             let opener = if cfg!(target_os = "macos") {
                 "open"
             } else {
                 "xdg-open"
             };
+            #[cfg(unix)]
             let _ = Command::new(opener).arg(&url).spawn();
         }
     }
@@ -4031,7 +4047,7 @@ pub async fn doctor(ctx: &Context) -> Outcome {
     #[cfg(windows)]
     checks.push((
         "daemon reachable".into(),
-        true,
+        ctx.control("GET", "/v1/status", None).await.is_ok(),
         socket.display().to_string(),
     ));
     if let Ok(chain) = ctx.control("GET", "/v1/audit/verify", None).await {
@@ -4196,7 +4212,7 @@ pub async fn migrate(ctx: &Context, args: &MigrateArgs) -> Outcome {
         return Err(daemon_running_at(&sock));
     }
     #[cfg(windows)]
-    if sock.exists() {
+    if av_store::mlock::winacl::control_pipe_exists(sock.as_os_str()) {
         return Err(daemon_running_at(&sock));
     }
     if let Err(error) = migrate::preflight(&opts) {

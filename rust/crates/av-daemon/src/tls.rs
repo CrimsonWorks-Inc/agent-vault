@@ -104,7 +104,8 @@ pub fn ensure_certificate(dir: &Path, force: bool) -> std::io::Result<Certificat
             created: false,
         });
     }
-    std::fs::create_dir_all(&p.dir)?;
+    av_store::platform::create_dir_private(&p.dir)?;
+    #[cfg(unix)]
     let _ = av_store::platform::set_dir_private(&p.dir);
     let fail =
         |e: rcgen::Error| std::io::Error::other(format!("could not generate a certificate: {e}"));
@@ -157,7 +158,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     let mut f = av_store::platform::open_options_private(&mut o).open(path)?;
-    let _ = av_store::platform::set_file_private(path);
+    #[cfg(windows)]
+    av_store::platform::set_file_private(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }

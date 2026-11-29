@@ -33,7 +33,7 @@ fn main() {
 #[cfg(windows)]
 mod win_service {
     use std::ffi::OsString;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use windows_service::service::{
@@ -43,17 +43,19 @@ mod win_service {
     use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
     use windows_service::{define_windows_service, service_dispatcher};
 
-    static STOP: AtomicBool = AtomicBool::new(false);
-
     fn service_main(_args: Vec<OsString>) {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let stop = Mutex::new(Some(stop));
         let handler = move |control| -> ServiceControlHandlerResult {
             match control {
                 ServiceControl::Stop | ServiceControl::Shutdown => {
-                    STOP.store(true, Ordering::SeqCst);
+                    if let Some(stop) = stop.lock().unwrap().take() {
+                        let _ = stop.send(());
+                    }
                     ServiceControlHandlerResult::NoError
                 }
                 ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-                _ => ServiceControlHandlerResult::NotSupported,
+                _ => ServiceControlHandlerResult::NotImplemented,
             }
         };
         let status_handle = match service_control_handler::register("agent-vault", handler) {
@@ -69,19 +71,20 @@ mod win_service {
             wait_hint: Duration::default(),
             process_id: None,
         };
-        let _ = status_handle.set_service_status(running);
-        // The daemon blocks until Ctrl-C or termination; the stop flag is
-        // polled by a thread that exits the process, the same end the SCM
-        // would force after its wait hint.
-        std::thread::spawn(|| {
-            while !STOP.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            std::process::exit(0);
+        let _ = status_handle.set_service_status(ServiceStatus {
+            current_state: ServiceState::StartPending,
+            controls_accepted: ServiceControlAccept::empty(),
+            checkpoint: 1,
+            wait_hint: Duration::from_secs(30),
+            ..running
         });
-        let _ = av_daemon::run_from_env();
+        let exit = av_daemon::run_as_service(stopped, move || {
+            let _ = status_handle.set_service_status(running);
+        });
         let stopped = ServiceStatus {
             current_state: ServiceState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(exit.code() as u32),
             ..running
         };
         let _ = status_handle.set_service_status(stopped);
@@ -92,10 +95,9 @@ mod win_service {
     pub fn run() -> i32 {
         match service_dispatcher::start("agent-vault", ffi_service_main) {
             Ok(()) => 0,
-            Err(_) => {
-                // Not started by the SCM (run by hand with --service):
-                // behave like a plain daemon so the mistake is visible.
-                av_daemon::run_from_env().code()
+            Err(error) => {
+                eprintln!("agent-vault-daemon: could not start the service dispatcher: {error}");
+                1
             }
         }
     }

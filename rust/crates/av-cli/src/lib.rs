@@ -190,7 +190,7 @@ pub fn socket_path() -> PathBuf {
     // from `pipe_name()`.
     #[cfg(windows)]
     {
-        return PathBuf::from(pipe_name());
+        PathBuf::from(pipe_name())
     }
     #[cfg(unix)]
     {

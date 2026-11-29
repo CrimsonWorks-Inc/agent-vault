@@ -252,7 +252,8 @@ fn write_state(state: &Map<String, Value>, path: &Path) -> Result<()> {
     let mut fopts = std::fs::OpenOptions::new();
     fopts.write(true).create_new(true);
     let mut f = crate::platform::open_options_private(&mut fopts).open(&tmp)?;
-    let _ = crate::platform::set_file_private(&tmp);
+    #[cfg(windows)]
+    crate::platform::set_file_private(&tmp)?;
     let done = (|| -> std::io::Result<()> {
         if std::fs::symlink_metadata(path).is_ok() && !crate::platform::handle_owns(&f, path) {
             return Err(std::io::Error::other(format!(

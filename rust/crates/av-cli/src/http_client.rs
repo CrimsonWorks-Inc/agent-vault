@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
 
@@ -203,7 +204,7 @@ pub fn request_pipe(
 
 #[cfg(windows)]
 pub(crate) fn expected_server_sid() -> std::io::Result<String> {
-    if crate::system_installed() {
+    if crate::using_system() {
         av_daemon::peercred::service_user_sid()
     } else {
         av_daemon::peercred::current_user_sid()

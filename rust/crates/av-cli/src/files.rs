@@ -42,12 +42,6 @@ pub enum FileError {
 
 /// The effective uid, from `/usr/bin/id -u` (no `unsafe`). A failure is not
 /// root and matches no file owner, so a forced replace is refused.
-#[cfg(windows)]
-pub(crate) fn euid() -> u32 {
-    // No uid on Windows; ownership is the owner-only DACL (platform.rs).
-    0
-}
-
 #[cfg(unix)]
 pub(crate) fn euid() -> u32 {
     std::process::Command::new("/usr/bin/id")
@@ -86,21 +80,11 @@ fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-/// Windows: the volume serial and file index name the same file.
-#[cfg(windows)]
-fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
-    use std::os::windows::fs::MetadataExt;
-    (
-        u64::from(meta.volume_serial_number().unwrap_or(0)),
-        meta.file_index().unwrap_or(0),
-    )
-}
-
 /// Whether `path` is, right now, the regular file `st` describes. Opened
 /// with `O_NOFOLLOW` and `O_NONBLOCK`. Ports `isFile` in `src/cli/files.js`.
 fn is_same_file(path: &Path, st: (u64, u64)) -> bool {
     #[cfg(windows)]
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
         return false;
     }
     let mut oo = OpenOptions::new();
@@ -110,6 +94,8 @@ fn is_same_file(path: &Path, st: (u64, u64)) -> bool {
         use std::os::unix::fs::OpenOptionsExt;
         oo.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    av_store::platform::open_options_private(&mut oo);
     let opened = oo.open(path);
     let Ok(file) = opened else {
         return false;
@@ -117,7 +103,14 @@ fn is_same_file(path: &Path, st: (u64, u64)) -> bool {
     let Ok(now) = file.metadata() else {
         return false;
     };
-    now.file_type().is_file() && dev_ino(&now) == st
+    #[cfg(unix)]
+    return now.file_type().is_file() && dev_ino(&now) == st;
+    #[cfg(windows)]
+    {
+        now.is_file()
+            && !av_store::platform::is_link(&now)
+            && av_store::mlock::winacl::file_identity(&file).is_ok_and(|identity| identity == st)
+    }
 }
 
 /// Write `text` to `path` (mode `mode`, default 0600), which must not exist
@@ -133,11 +126,17 @@ pub fn write_file_exclusive(
     if !force {
         // Windows has no O_NOFOLLOW: refuse a symlink from its metadata.
         #[cfg(windows)]
-        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
             return Err(FileError::Symlink(shown.clone()));
         }
         let mut oo = OpenOptions::new();
         oo.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.mode(mode).custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
         av_store::platform::open_options_private(&mut oo);
         // open_options_private sets 0600 on Unix; the caller's mode is the
         // same for every env file, and Windows applies a DACL instead.
@@ -156,11 +155,9 @@ pub fn write_file_exclusive(
             }
             FileError::Io(e)
         })?;
-        write_all_mode(&mut file, text, mode)?;
         #[cfg(windows)]
-        {
-            let _ = av_store::platform::set_file_private(path);
-        }
+        av_store::platform::set_file_private(path)?;
+        write_all_mode(&mut file, text, mode)?;
         return Ok(false);
     }
 
@@ -176,10 +173,10 @@ pub fn write_file_exclusive(
                     )));
                 }
             }
-            // Windows: a regular file that is not a symlink; the owner-only
-            // DACL on its directory is the ownership guarantee.
+            // Windows uses the owner SID instead of a uid.
             #[cfg(windows)]
-            if !st.file_type().is_file() || st.file_type().is_symlink() {
+            if av_store::platform::is_link(&st) || !av_store::mlock::winacl::owns_regular_file(path)
+            {
                 return Err(FileError::NotRegular(format!(
                     "{shown} is not a regular file you own"
                 )));
@@ -200,11 +197,22 @@ pub fn write_file_exclusive(
     let tmp = dir.join(format!(".{base}.av-{nonce:08x}"));
     let mut too = OpenOptions::new();
     too.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        too.mode(mode).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
     av_store::platform::open_options_private(&mut too);
     let mut file = too.open(&tmp)?;
     let written = (|| -> Result<(u64, u64), FileError> {
+        #[cfg(windows)]
+        av_store::platform::set_file_private(&tmp)?;
         write_all_mode(&mut file, text, mode)?;
-        Ok(dev_ino(&file.metadata()?))
+        #[cfg(unix)]
+        return Ok(dev_ino(&file.metadata()?));
+        #[cfg(windows)]
+        Ok(av_store::mlock::winacl::file_identity(&file)?)
     })();
     drop(file);
     let written = match written {
@@ -236,7 +244,7 @@ pub fn write_file_exclusive(
 pub fn append_line_exclusive(path: &Path, line: &str) -> Result<(), FileError> {
     let shown = path.display().to_string();
     #[cfg(windows)]
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
         return Err(FileError::NotRegular(format!(
             "{shown} is not a regular file"
         )));
@@ -249,8 +257,10 @@ pub fn append_line_exclusive(path: &Path, line: &str) -> Result<(), FileError> {
         ao.mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    av_store::platform::open_options_private(&mut ao);
+    #[cfg(unix)]
     let mut file = ao.open(path).map_err(|e| {
-        #[cfg(unix)]
         {
             if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {
                 return FileError::NotRegular(format!("{shown} is not a regular file"));
@@ -258,6 +268,8 @@ pub fn append_line_exclusive(path: &Path, line: &str) -> Result<(), FileError> {
         }
         FileError::Io(e)
     })?;
+    #[cfg(windows)]
+    let mut file = ao.open(path)?;
     if !file.metadata()?.file_type().is_file() {
         return Err(FileError::NotRegular(format!(
             "{shown} is not a regular file"
@@ -272,7 +284,7 @@ pub fn append_line_exclusive(path: &Path, line: &str) -> Result<(), FileError> {
     }
     #[cfg(windows)]
     {
-        let _ = av_store::platform::set_file_private(path);
+        av_store::platform::set_file_private(path)?;
     }
     let text = if line.ends_with('\n') {
         line.to_string()

@@ -257,7 +257,9 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
             return Err(refuse(format!("{} changed while it was read", p.display())));
         }
         #[cfg(windows)]
-        if !av_store::mlock::winacl::same_file(&f, &std::fs::File::open(&real)?)? {
+        if av_store::mlock::winacl::file_identity(&f)?
+            != av_store::mlock::winacl::file_identity(&std::fs::File::open(&real)?)?
+        {
             return Err(refuse(format!("{} changed while it was read", p.display())));
         }
         let mut out = Vec::new();

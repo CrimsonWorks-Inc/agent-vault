@@ -99,7 +99,7 @@ pub mod winacl {
             }
             let mut len: u32 = 0;
             GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
-            let mut buf = vec![0u8; len as usize];
+            let mut buf = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
             let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
             if ok == 0 {
                 CloseHandle(token);
@@ -229,27 +229,96 @@ pub mod winacl {
         }
     }
 
-    /// Compare two handles by their volume and on-volume file identifier.
-    pub fn same_file(left: &std::fs::File, right: &std::fs::File) -> std::io::Result<bool> {
+    /// A local pipe is live if Windows knows its name, including when busy.
+    pub fn control_pipe_exists(name: &std::ffi::OsStr) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+        use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+
+        let name: Vec<u16> = name.encode_wide().chain([0]).collect();
+        // SAFETY: the pipe name is NUL-terminated and valid for the call.
+        unsafe {
+            WaitNamedPipeW(name.as_ptr(), 1) != 0
+                || !matches!(std::io::Error::last_os_error().raw_os_error(), Some(code) if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PATH_NOT_FOUND as i32)
+        }
+    }
+
+    /// Get a handle's volume and file identifier for replacement checks.
+    pub fn file_identity(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
             GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         };
 
-        let identity = |file: &std::fs::File| {
-            let mut info = BY_HANDLE_FILE_INFORMATION::default();
-            // SAFETY: the borrowed handle and writable structure both live
-            // through the query.
-            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok((
-                info.dwVolumeSerialNumber,
-                info.nFileIndexHigh,
-                info.nFileIndexLow,
-            ))
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the borrowed handle and writable structure live through the query.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
+    }
+
+    /// Check the owner SID on a regular file opened without following links.
+    pub fn owns_regular_file(path: &Path) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
         };
-        Ok(identity(left)? == identity(right)?)
+        use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        let Ok(file) = crate::platform::open_options_private(&mut options).open(path) else {
+            return false;
+        };
+        if !file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && !crate::platform::is_link(&m))
+        {
+            return false;
+        }
+        let Ok(current) = current_user_sid() else {
+            return false;
+        };
+        // SAFETY: the handle stays open and the descriptor and SID string
+        // are freed with LocalFree after their last use.
+        unsafe {
+            let mut owner = std::ptr::null_mut();
+            let mut descriptor = std::ptr::null_mut();
+            if GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            ) != 0
+            {
+                return false;
+            }
+            let mut wide = std::ptr::null_mut();
+            let matches = if ConvertSidToStringSidW(owner, &mut wide) != 0 {
+                let mut len = 0;
+                while *wide.add(len) != 0 {
+                    len += 1;
+                }
+                let matches = current
+                    .encode_utf16()
+                    .eq(std::slice::from_raw_parts(wide, len).iter().copied());
+                LocalFree(wide.cast());
+                matches
+            } else {
+                false
+            };
+            LocalFree(descriptor);
+            matches
+        }
     }
 
     /// Create a directory with an explicit DACL before exposing it to other users.

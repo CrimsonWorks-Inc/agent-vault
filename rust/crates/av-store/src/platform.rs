@@ -46,11 +46,26 @@ pub fn create_dir_private(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     {
-        std::fs::create_dir_all(path)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let sid = crate::mlock::winacl::current_user_sid()?;
+        let result = crate::mlock::winacl::create_secured_dir(
+            path,
+            &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})"),
+        );
+        if let Err(error) = result {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            let meta = std::fs::symlink_metadata(path)?;
+            if !meta.is_dir() || is_link(&meta) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+        }
     }
     #[cfg(unix)]
     {
-        let _ = set_dir_private(path);
         Ok(())
     }
     #[cfg(windows)]
@@ -86,10 +101,22 @@ pub fn handle_owns(f: &std::fs::File, path: &Path) -> bool {
     }
 }
 
-/// Windows counterpart of [`handle_owns`]: regular-file check only.
+/// Check the Windows owner SID instead of a Unix uid.
 #[cfg(windows)]
 pub fn handle_owns(_f: &std::fs::File, path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|st| st.file_type().is_file())
+    crate::mlock::winacl::owns_regular_file(path)
+}
+
+/// Refuse links and other Windows reparse points when a regular path is expected.
+pub fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return meta.file_type().is_symlink();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
 }
 
 /// The mode bits of a file on Unix; on Windows there are no mode bits, so
