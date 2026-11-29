@@ -780,7 +780,10 @@ mod windows_tests {
         use windows_sys::Win32::Security::{
             GetTokenInformation, SecurityIdentification, TokenImpersonationLevel,
         };
-        let name = format!(r"\\.\pipegent-vault-identification-{}", std::process::id());
+        let name = format!(
+            r"\\.\pipe\agent-vault-identification-{}",
+            std::process::id()
+        );
         let sid = current_user_sid().unwrap();
         let mut server = create_pipe(&name, std::slice::from_ref(&sid), true).unwrap();
         let mut client = connect_pipe(&name, &sid).unwrap();

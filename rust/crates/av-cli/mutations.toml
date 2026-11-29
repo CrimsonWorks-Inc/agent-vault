@@ -1055,8 +1055,11 @@ target = "windows"
 [[mutation]]
 name = "trust any owner for a retained Windows install"
 file = "src/setup.rs"
-from = 'if directory_owner(path).as_deref() != Some("S-1-5-32-544") {'
-to = 'if directory_owner(path).is_none() {'
+from = '''if !owner(path)?
+                .as_deref()
+                .is_some_and(|sid| trusted_owners.contains(&sid))
+            {'''
+to = 'if owner(path)?.is_none() {'
 test = "retained_directories_require_both_a_trusted_owner_and_exact_access"
 target = "windows"
 

@@ -361,16 +361,63 @@ pub mod winacl {
     pub fn directory_owner(path: &Path) -> Option<String> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
+            READ_CONTROL,
         };
         let file = std::fs::OpenOptions::new()
             .access_mode(READ_CONTROL)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .custom_flags(
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED,
+            )
             .open(path)
             .ok()?;
         // The caller checks the path type separately. An owner can read the
-        // descriptor even when the file DACL grants no attribute access.
+        // descriptor even when the DACL grants no attribute access.
         owner_of(&file)
+    }
+
+    /// Read the owner via the named-object API. Use this only with a trusted
+    /// parent that prevents replacement of the validated directory.
+    pub fn directory_owner_below_trusted_parent(path: &Path) -> std::io::Result<String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the path and descriptor remain live until the SID is copied.
+        unsafe {
+            let mut owner = std::ptr::null_mut();
+            let mut descriptor = std::ptr::null_mut();
+            let status = GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            );
+            if status != 0 {
+                return Err(std::io::Error::from_raw_os_error(status as i32));
+            }
+            let mut wide = std::ptr::null_mut();
+            let result = if ConvertSidToStringSidW(owner, &mut wide) != 0 {
+                let mut len = 0;
+                while *wide.add(len) != 0 {
+                    len += 1;
+                }
+                let owner = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
+                LocalFree(wide.cast());
+                Ok(owner)
+            } else {
+                Err(std::io::Error::last_os_error())
+            };
+            LocalFree(descriptor);
+            result
+        }
     }
 
     fn owner_of(file: &std::fs::File) -> Option<String> {

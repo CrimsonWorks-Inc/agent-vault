@@ -129,6 +129,12 @@ try {
     if ((Get-Acl $program).Owner -notmatch 'Administrators$') { throw 'Administrators do not own the installed tree' }
 
     $dataVault = "$env:ProgramData/agent-vault/vault"
+    try {
+        $owner = (Get-Acl -LiteralPath $dataVault -ErrorAction Stop).Owner
+        Write-Host "The protected vault owner is $owner"
+    } catch {
+        Write-Host 'The elevated shell cannot read the protected vault owner using Get-Acl'
+    }
     $initialVault = (Get-Item -LiteralPath $dataVault -Force).CreationTimeUtc
     $badRelease = Join-Path $stage 'invalid-release'
     New-Item -ItemType Directory $badRelease | Out-Null

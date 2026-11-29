@@ -2367,7 +2367,7 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     let service_sid = service_sid("agent-vault")
         .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
     let has_data = win_existing_dir(data_root, &win_data_aces(&service_sid))?;
-    let has_vault = has_data && win_existing_dir(&vault, &win_vault_aces(&service_sid))?;
+    let has_vault = has_data && win_existing_vault(&vault, &service_sid)?;
     create_secured_dir(&root, WIN_INSTALL_DACL)?;
     rollback.root = Some(root.clone());
     win_copy_bins(&src, &bin_dir)?;
@@ -2471,13 +2471,40 @@ fn win_vault_dacl(service_sid: &str) -> String {
 }
 
 #[cfg(windows)]
+fn win_existing_vault(path: &Path, service_sid: &str) -> Result<bool, Die> {
+    // The caller has already checked the protected ProgramData parent.
+    // The inherited access rules exclude anyone who could replace the vault.
+    win_check_dir(
+        path,
+        &win_vault_aces(service_sid),
+        &["S-1-5-32-544", "S-1-5-18", service_sid],
+        |path| av_store::mlock::winacl::directory_owner_below_trusted_parent(path).map(Some),
+    )
+}
+
+#[cfg(windows)]
 fn win_existing_dir(path: &Path, aces: &[(&str, u32, u8)]) -> Result<bool, Die> {
-    use av_store::mlock::winacl::{dacl_matches_aces, directory_owner};
+    win_check_dir(path, aces, &["S-1-5-32-544"], |path| {
+        Ok(av_store::mlock::winacl::directory_owner(path))
+    })
+}
+
+#[cfg(windows)]
+fn win_check_dir(
+    path: &Path,
+    aces: &[(&str, u32, u8)],
+    trusted_owners: &[&str],
+    owner: impl FnOnce(&Path) -> std::io::Result<Option<String>>,
+) -> Result<bool, Die> {
+    use av_store::mlock::winacl::dacl_matches_aces;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() && !av_store::platform::is_link(&meta) => {
-            if directory_owner(path).as_deref() != Some("S-1-5-32-544") {
+            if !owner(path)?
+                .as_deref()
+                .is_some_and(|sid| trusted_owners.contains(&sid))
+            {
                 return Err(Die::msg(format!(
-                    "refusing an untrusted existing directory at {}: expected Administrators ownership",
+                    "refusing an untrusted existing directory at {}: unexpected owner",
                     path.display()
                 )));
             }
@@ -2740,8 +2767,7 @@ fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
         let data_root = vault
             .parent()
             .ok_or_else(|| Die::msg("invalid system vault path"))?;
-        win_existing_dir(data_root, &win_data_aces(&sid))?
-            && win_existing_dir(&vault, &win_vault_aces(&sid))?
+        win_existing_dir(data_root, &win_data_aces(&sid))? && win_existing_vault(&vault, &sid)?
     } else {
         false
     };
@@ -2863,7 +2889,7 @@ fn retained_directories_require_both_a_trusted_owner_and_exact_access() {
     .unwrap();
     assert!(
         matches!(win_existing_dir(&planted, &WIN_INSTALL_ACES), Err(error)
-        if error.message.contains("expected Administrators ownership"))
+        if error.message.contains("unexpected owner"))
     );
     let protected = temp.path().join("protected");
     create_secured_dir(&protected, WIN_INSTALL_DACL).unwrap();
