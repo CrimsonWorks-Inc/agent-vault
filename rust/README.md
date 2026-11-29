@@ -85,7 +85,9 @@ that platform family. The runner skips entries for the other family.
 Windows CI runs `cargo xtask mutation --platform-only`. This mode selects
 only entries explicitly tagged for the host, requires each test filter to
 run and pass in the unmutated crate, and requires a test failure from each
-mutant. A timeout fails the check.
+mutant. Tests default to the library. Use `test_suite` to name a Cargo
+integration test target when a check needs the linked executable. A timeout
+fails the check.
 
 ## Using the Rust build
 

@@ -691,7 +691,7 @@ pub(crate) fn passphrase_for_daemon(
 
 /// Upgrade from a newly extracted Windows release.
 #[cfg(windows)]
-pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
+pub async fn upgrade(ctx: &Context, _args: &UpgradeArgs) -> Outcome {
     if !crate::system_installed() {
         return Err(err_next(
             "there is no system install to upgrade",
@@ -715,12 +715,9 @@ pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
         "& '{}' system-setup install",
         exe.display().to_string().replace('\'', "''")
     );
-    if ctx.json || args.print_only || av_daemon::peercred::effective_uid() != Some(0) {
-        let display = format!("Run this in an elevated PowerShell:\n  {command}");
-        ctx.out(Some(&display), &json!({ "command": command }));
-        return Ok(0);
-    }
-    Ok(crate::setup::run_setup_argv(&["install".into()]).code())
+    let display = format!("Run this in an elevated PowerShell:\n  {command}");
+    ctx.out(Some(&display), &json!({ "command": command }));
+    Ok(0)
 }
 
 /// Ports `COMMANDS.upgrade`.

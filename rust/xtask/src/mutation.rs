@@ -67,6 +67,7 @@ struct Mutation {
     to: String,
     test: Option<String>,
     target: Option<String>,
+    test_suite: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -155,10 +156,11 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         // then compiles once for the baseline, not once per mutation.
         let mut tested = BTreeSet::new();
         for (i, m) in mutations.iter().enumerate() {
-            let filter = m.test.as_deref().ok_or_else(|| {
-                format!("platform mutation '{}' needs a unit test filter", m.name)
-            })?;
-            if !tested.insert((m.crate_name.as_str(), filter)) {
+            let filter = m
+                .test
+                .as_deref()
+                .ok_or_else(|| format!("platform mutation '{}' needs a test filter", m.name))?;
+            if !tested.insert((m.crate_name.as_str(), m.test_suite.as_deref(), filter)) {
                 continue;
             }
             let baseline = logs.join(format!("{i:03}-baseline.log"));
@@ -167,7 +169,7 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
                 &target,
                 Some(&m.crate_name),
                 Some(filter),
-                settings,
+                (settings, m.test_suite.as_deref()),
                 &baseline,
             )?;
             check_baseline(outcome, &baseline)?;
@@ -175,7 +177,7 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
     } else {
         let base_log = logs.join("baseline.log");
         check_baseline(
-            cargo_test(&tree, &target, None, None, settings, &base_log)?,
+            cargo_test(&tree, &target, None, None, (settings, None), &base_log)?,
             &base_log,
         )?;
     }
@@ -192,7 +194,14 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         fs::write(&path, &mutated).map_err(|e| format!("{}: {e}", path.display()))?;
         let log = logs.join(format!("{i:03}.log"));
         let started = Instant::now();
-        let result = cargo_test(&tree, &target, package, filter, settings, &log);
+        let result = cargo_test(
+            &tree,
+            &target,
+            package,
+            filter,
+            (settings, m.test_suite.as_deref()),
+            &log,
+        );
         // Restore before anything else, even if the run itself errored.
         fs::write(&path, &original).map_err(|e| format!("{}: {e}", path.display()))?;
         let outcome = result?;
@@ -281,7 +290,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
             for k in entry.fields.keys() {
                 if !matches!(
                     k.as_str(),
-                    "name" | "file" | "from" | "to" | "test" | "target"
+                    "name" | "file" | "from" | "to" | "test" | "target" | "test_suite"
                 ) {
                     return Err(format!("{at}: unknown key `{k}`"));
                 }
@@ -294,6 +303,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
                 to: get("to")?,
                 test: entry.fields.get("test").cloned(),
                 target: entry.fields.get("target").cloned(),
+                test_suite: entry.fields.get("test_suite").cloned(),
             };
             if m.target
                 .as_deref()
@@ -351,7 +361,7 @@ fn cargo_test(
     target: &Path,
     package: Option<&str>,
     filter: Option<&str>,
-    (timeout, lib_only): (Duration, bool),
+    ((timeout, platform_only), test_suite): ((Duration, bool), Option<&str>),
     log: &Path,
 ) -> Result<Outcome, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -368,8 +378,13 @@ fn cargo_test(
 
     let args = |no_run| {
         let mut args = cargo_test_args(package, no_run);
-        if lib_only {
-            args.extend(["--lib".into(), "--locked".into()]);
+        if platform_only {
+            if let Some(suite) = test_suite {
+                args.extend(["--test".into(), suite.into()]);
+            } else {
+                args.push("--lib".into());
+            }
+            args.push("--locked".into());
         }
         args
     };
@@ -404,7 +419,7 @@ fn cargo_test(
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            if lib_only {
+            if platform_only {
                 let output = fs::read_to_string(log).map_err(|error| error.to_string())?;
                 if !output.lines().any(|line| {
                     line.strip_prefix("running ")

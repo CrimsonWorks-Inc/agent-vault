@@ -204,13 +204,92 @@ pub fn request_pipe(
 
 #[cfg(windows)]
 pub(crate) fn expected_server_sid() -> std::io::Result<String> {
+    resolve_server_sid(
+        installed_service()?,
+        av_daemon::peercred::service_user_sid,
+        av_daemon::peercred::current_user_sid,
+    )
+}
+
+#[cfg(windows)]
+fn resolve_server_sid(
+    installed: bool,
+    service: impl FnOnce() -> std::io::Result<String>,
+    current: impl FnOnce() -> std::io::Result<String>,
+) -> std::io::Result<String> {
+    if installed {
+        service()
+    } else {
+        current()
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn installed_service() -> std::io::Result<bool> {
     use av_store::mlock::winacl::{system_folder, SystemFolder};
     let state = system_folder(SystemFolder::ProgramFiles)?.join("agent-vault/state.json");
+    installed_service_at(&state)
+}
+
+#[cfg(windows)]
+fn installed_service_at(state: &std::path::Path) -> std::io::Result<bool> {
     match std::fs::symlink_metadata(state) {
-        Ok(_) => av_daemon::peercred::service_user_sid(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            av_daemon::peercred::current_user_sid()
-        }
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn unreachable_hint(installed: bool) -> &'static str {
+    if installed {
+        "In PowerShell, run Get-Service agent-vault. Check whether another process holds the control pipe."
+    } else {
+        "agent-vault daemon"
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_control_contract_ignores_environment_when_selecting_the_service_owner() {
+    // Use process-local overrides without changing the parent test environment.
+    if std::env::var_os("AV_TEST_CONTROL_ENV").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "http_client::windows_control_contract_ignores_environment_when_selecting_the_service_owner"])
+            .env("AV_TEST_CONTROL_ENV", "1")
+            .env("AGENT_VAULT_DIR", "untrusted-vault")
+            .env("AV_PIPE", r"\\.\pipe\untrusted-pipe")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "the child did not pass exactly one test ({})\n{stdout}\n{stderr}",
+            output.status
+        );
+        return;
+    }
+    assert!(crate::vault_overridden());
+    assert!(std::env::var_os("AV_PIPE").is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    let select = || {
+        resolve_server_sid(
+            installed_service_at(&state).unwrap(),
+            || Ok("service".into()),
+            || Ok("current".into()),
+        )
+        .unwrap()
+    };
+    assert_eq!(select(), "current");
+    assert_eq!(
+        unreachable_hint(installed_service_at(&state).unwrap()),
+        "agent-vault daemon"
+    );
+    std::fs::write(&state, "{}").unwrap();
+    assert_eq!(select(), "service");
+    assert!(
+        unreachable_hint(installed_service_at(&state).unwrap()).contains("Get-Service agent-vault")
+    );
 }

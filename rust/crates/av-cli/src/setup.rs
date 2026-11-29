@@ -2277,6 +2277,22 @@ fn win_locations() -> Result<(PathBuf, PathBuf), Die> {
     Ok((root, vault))
 }
 
+/// The elevated Windows upgrade entry, without CLI startup.
+#[cfg(windows)]
+pub fn run_windows_upgrade() -> Exit {
+    match crate::http_client::installed_service() {
+        Ok(true) => run_setup_argv(&["install".into()]),
+        Ok(false) => {
+            emit_die(&Die::msg("there is no system install to upgrade"));
+            Exit::Usage
+        }
+        Err(error) => {
+            emit_die(&Die::from(error));
+            Exit::Failure
+        }
+    }
+}
+
 #[cfg(windows)]
 fn win_install(ctx: &Ctx) -> Result<(), Die> {
     win_require_elevated(ctx)?;
@@ -2378,10 +2394,7 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     );
 
     if !has_data {
-        create_secured_dir(
-            data_root,
-            &format!("O:BAD:P(A;OICI;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{service_sid})"),
-        )?;
+        create_secured_dir(data_root, &win_data_dacl(&service_sid))?;
         rollback.data_root = Some(data_root.to_path_buf());
     }
     if !has_vault {
@@ -2451,6 +2464,11 @@ const WIN_INSTALL_ACES: [(&str, u32, u8); 3] = [
     ("S-1-5-32-544", WIN_FULL, 3),
     ("S-1-5-32-545", WIN_READ_EXECUTE, 3),
 ];
+
+#[cfg(windows)]
+fn win_data_dacl(service_sid: &str) -> String {
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{service_sid})")
+}
 
 #[cfg(windows)]
 fn win_data_aces(service_sid: &str) -> [(&str, u32, u8); 3] {
@@ -2917,4 +2935,27 @@ fn installed_directories_have_protected_admin_owned_acls() {
     create_secured_dir(&vault, &win_vault_dacl(&user)).unwrap();
     assert_eq!(directory_owner(&vault).as_deref(), Some("S-1-5-32-544"));
     assert!(dacl_matches_aces(&vault, &win_vault_aces(&user)).unwrap());
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn the_data_root_grants_only_system_admin_and_service_access() {
+    use av_store::mlock::winacl::{create_secured_dir, dacl_matches_aces, directory_owner};
+    if !is_root() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("data");
+    let service = "S-1-5-80-12345";
+    create_secured_dir(&path, &win_data_dacl(service)).unwrap();
+    assert_eq!(directory_owner(&path).as_deref(), Some("S-1-5-32-544"));
+    assert!(dacl_matches_aces(
+        &path,
+        &[
+            ("S-1-5-18", 0x1f01ff, 3),
+            ("S-1-5-32-544", 0x1f01ff, 0),
+            ("S-1-5-80-12345", 0x1200a9, 0),
+        ]
+    )
+    .unwrap());
 }
