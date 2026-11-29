@@ -27,6 +27,12 @@ unrelated user that creates the pipe first can prevent startup. In dev mode,
 another process already running as your account has the same server SID.
 The first passphrase must be set before giving an agent access to the vault.
 
+The daemon requests local-only pipe mode. The Windows test attempts a
+loopback SMB open against both a permissive control pipe and the production
+configuration. If the runner cannot open the permissive control, the test
+verifies only the production pipe creation setting. A runner without a
+working loopback SMB path cannot prove remote refusal end to end.
+
 Windows can persist per-user environment variables through `HKCU\Environment`.
 Clear unexpected `AGENT_VAULT_DIR` and `AV_PIPE` values before opening a new
 shell. These variables can redirect local paths and select another local

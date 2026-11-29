@@ -578,7 +578,10 @@ impl Context {
                 e.to_string()
             },
             exit: Exit::DaemonUnreachable,
-            next: Some("In PowerShell, run Get-Service agent-vault. Check whether another process holds the control pipe.".into()),
+            next: Some(
+                http_client::unreachable_hint(http_client::installed_service().unwrap_or(true))
+                    .into(),
+            ),
             problem: None,
             skew: false,
         })?;

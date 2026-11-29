@@ -3415,11 +3415,9 @@ target = "windows"
 [[mutation]]
 name = "the control pipe accepts remote clients"
 file = "src/peercred.rs"
-from = '''fn reject_remote_control_clients() -> bool {
-    true'''
-to = '''fn reject_remote_control_clients() -> bool {
-    false'''
-test = "control_pipe_creation_requests_remote_client_rejection"
+from = '.reject_remote_clients(true);'
+to = '.reject_remote_clients(false);'
+test = "remote_open_is_refused_when_loopback_smb_is_available"
 target = "windows"
 
 [[mutation]]
@@ -3484,4 +3482,12 @@ file = "src/ui/server.rs"
 from = 'if ak.as_ref().is_some_and(av_store::platform::is_link) {'
 to = 'if ak.as_ref().is_some_and(av_store::platform::is_link) && !assets_dir.exists() {'
 test = "a_ui_dist_refuses_reparse_points_for_index_and_assets"
+target = "windows"
+
+[[mutation]]
+name = "the pipe owner is inherited from the default token owner"
+file = "src/peercred.rs"
+from = '''format!("O:{owner}D:P{aces}")'''
+to = '''{ let _ = owner; format!("D:P{aces}") }'''
+test = "the_pipe_security_descriptor_explicitly_names_its_owner"
 target = "windows"

@@ -324,6 +324,24 @@ pub(crate) fn create_pipe(
     sids: &[String],
     first: bool,
 ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    create_pipe_with_options(name, sids, &control_pipe_options(first))
+}
+
+#[cfg(windows)]
+fn control_pipe_options(first: bool) -> tokio::net::windows::named_pipe::ServerOptions {
+    let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
+    options
+        .first_pipe_instance(first)
+        .reject_remote_clients(true);
+    options
+}
+
+#[cfg(windows)]
+fn create_pipe_with_options(
+    name: &str,
+    sids: &[String],
+    options: &tokio::net::windows::named_pipe::ServerOptions,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -337,10 +355,7 @@ pub(crate) fn create_pipe(
         let access = if index == 0 { "GA" } else { "0x120083" };
         aces.push_str(&format!("(A;;{access};;;{sid})"));
     }
-    let sddl: Vec<u16> = format!("O:{}D:P{aces}", current_user_sid()?)
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let sddl = pipe_sddl(&current_user_sid()?, &aces);
     // SAFETY: the descriptor stays live through the create call, and this
     // block frees the allocation returned by the SDDL converter.
     unsafe {
@@ -359,21 +374,21 @@ pub(crate) fn create_pipe(
             lpSecurityDescriptor: descriptor,
             bInheritHandle: 0,
         };
-        let result = tokio::net::windows::named_pipe::ServerOptions::new()
-            .first_pipe_instance(first)
-            .reject_remote_clients(reject_remote_control_clients())
-            .create_with_security_attributes_raw(
-                name,
-                (&mut attrs as *mut SECURITY_ATTRIBUTES).cast(),
-            );
+        let result = options.create_with_security_attributes_raw(
+            name,
+            (&mut attrs as *mut SECURITY_ATTRIBUTES).cast(),
+        );
         LocalFree(descriptor);
         result
     }
 }
 
 #[cfg(windows)]
-fn reject_remote_control_clients() -> bool {
-    true
+fn pipe_sddl(owner: &str, aces: &str) -> Vec<u16> {
+    format!("O:{owner}D:P{aces}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
 }
 
 /// Convert a filesystem endpoint used by an embedded daemon to a local pipe.
@@ -617,6 +632,77 @@ mod win_service {
 mod windows_tests {
     use super::*;
 
+    fn run_installed_cli_as_enrolled_user(
+        binary: &std::path::Path,
+        username: &[u16],
+        domain: &[u16],
+        password: &[u16],
+    ) -> u32 {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessWithLogonW, GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+            CREATE_NO_WINDOW, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+            STARTUPINFOW,
+        };
+        let exe: Vec<u16> = binary.as_os_str().encode_wide().chain([0]).collect();
+        let mut command: Vec<u16> = format!(r#""{}" --json status"#, binary.display())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let directory: Vec<u16> = binary
+            .parent()
+            .unwrap()
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let mut process = PROCESS_INFORMATION::default();
+        let stdout = std::io::stdout();
+        let stdin = std::io::stdin();
+        let startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: stdin.as_raw_handle(),
+            hStdOutput: stdout.as_raw_handle(),
+            hStdError: stdout.as_raw_handle(),
+            ..Default::default()
+        };
+        // SAFETY: the buffers are terminated and live throughout the call.
+        // The linked process owns a primary token for the supplied account.
+        unsafe {
+            if CreateProcessWithLogonW(
+                username.as_ptr(),
+                domain.as_ptr(),
+                password.as_ptr(),
+                LOGON_WITH_PROFILE,
+                exe.as_ptr(),
+                command.as_mut_ptr(),
+                CREATE_NO_WINDOW,
+                std::ptr::null(),
+                directory.as_ptr(),
+                &startup,
+                &mut process,
+            ) == 0
+            {
+                panic!(
+                    "could not start the installed CLI under the enrolled account: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+            let child = OwnedHandle::from_raw_handle(process.hProcess);
+            let _thread = OwnedHandle::from_raw_handle(process.hThread);
+            if WaitForSingleObject(child.as_raw_handle(), 15_000) != WAIT_OBJECT_0 {
+                TerminateProcess(child.as_raw_handle(), 1);
+                panic!("installed CLI did not exit within its deadline");
+            }
+            let mut code = 0;
+            assert_ne!(GetExitCodeProcess(child.as_raw_handle(), &mut code), 0);
+            code
+        }
+    }
+
     #[test]
     #[ignore = "requires the installed service and the standard account created by Windows smoke CI"]
     fn the_installed_service_accepts_an_enrolled_user_who_cannot_read_the_vault() {
@@ -647,6 +733,17 @@ mod windows_tests {
         let binary = system_folder(SystemFolder::ProgramFiles)
             .unwrap()
             .join("agent-vault/bin/agent-vault.exe");
+        if std::env::var_os("AV_SMOKE_OFFLINE").is_some() {
+            assert_eq!(
+                run_installed_cli_as_enrolled_user(&binary, &username, &domain, &password),
+                3
+            );
+            return;
+        }
+        assert_eq!(
+            run_installed_cli_as_enrolled_user(&binary, &username, &domain, &password),
+            0
+        );
         assert!(
             dacl_matches(&vault, &["S-1-5-18", &service])
                 .expect("read the administrator-owned vault DACL"),
@@ -767,9 +864,85 @@ mod windows_tests {
         );
     }
 
+    #[tokio::test]
+    async fn remote_open_is_refused_when_loopback_smb_is_available() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_ANONYMOUS, SYNCHRONIZE,
+        };
+        let open_remote = |name: String| {
+            let (sender, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let outcome = std::fs::OpenOptions::new()
+                    .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE)
+                    .security_qos_flags(SECURITY_ANONYMOUS)
+                    .open(format!(r"\\localhost\pipe\{name}"));
+                let _ = sender.send(outcome);
+            });
+            result.recv_timeout(std::time::Duration::from_secs(5))
+        };
+        let sid = current_user_sid().unwrap();
+        let sids = [sid];
+        let control = format!("av-remote-control-{}", std::process::id());
+        let probe = format!("av-remote-probe-{}", std::process::id());
+        let mut allow_remote = control_pipe_options(true);
+        allow_remote.reject_remote_clients(false);
+        let _control =
+            create_pipe_with_options(&format!(r"\\.\pipe\{control}"), &sids, &allow_remote)
+                .unwrap();
+        let production = control_pipe_options(true);
+        let _probe =
+            create_pipe_with_options(&format!(r"\\.\pipe\{probe}"), &sids, &production).unwrap();
+        match open_remote(control) {
+            Ok(Ok(_)) => assert_eq!(
+                open_remote(probe)
+                    .expect("loopback SMB refused the test within its deadline")
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::PermissionDenied,
+            ),
+            unavailable => {
+                eprintln!("Loopback SMB positive control unavailable: {unavailable:?}");
+                // Inspect the options that actually create the production pipe.
+                // This verifies the setting only when Windows cannot open the
+                // positive control through its SMB redirector.
+                assert!(format!("{production:?}").contains("reject_remote_clients: true"));
+            }
+        }
+    }
+
     #[test]
-    fn control_pipe_creation_requests_remote_client_rejection() {
-        assert!(reject_remote_control_clients());
+    fn the_pipe_security_descriptor_explicitly_names_its_owner() {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+        use windows_sys::Win32::Security::GetSecurityDescriptorOwner;
+
+        let sid = current_user_sid().unwrap();
+        let sddl = pipe_sddl(&sid, &format!("(A;;GA;;;{sid})"));
+        // SAFETY: the SDDL is terminated and the owner is copied before
+        // releasing the descriptor that contains it.
+        unsafe {
+            let mut descriptor = std::ptr::null_mut();
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            let mut owner = std::ptr::null_mut();
+            let mut defaulted = 0;
+            assert_ne!(
+                GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted),
+                0
+            );
+            let owner = (!owner.is_null()).then(|| sid_string(owner).unwrap());
+            LocalFree(descriptor);
+            assert_eq!(owner.as_deref(), Some(sid.as_str()));
+            assert_eq!(defaulted, 0);
+        }
     }
 
     #[tokio::test]

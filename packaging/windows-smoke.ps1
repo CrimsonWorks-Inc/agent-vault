@@ -160,28 +160,43 @@ try {
     # session. The probe authenticates the pipe and asks Windows to open
     # both the vault and a protected binary with that token.
     if (!(Test-Path $env:AV_SMOKE_PROBE -PathType Leaf)) { throw 'The service isolation probe is missing' }
-    $start = [System.Diagnostics.ProcessStartInfo]::new($env:AV_SMOKE_PROBE)
-    $start.UseShellExecute = $false
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = $true
-    $start.Environment['AV_SMOKE_ACCOUNT'] = $user
-    $start.ArgumentList.Add('--ignored')
-    $start.ArgumentList.Add('--exact')
-    $start.ArgumentList.Add('peercred::windows_tests::the_installed_service_accepts_an_enrolled_user_who_cannot_read_the_vault')
-    $probe = [System.Diagnostics.Process]::Start($start)
-    try {
-        $testOutput = $probe.StandardOutput.ReadToEndAsync()
-        $probe.StandardInput.WriteLine($testPassword)
-        $probe.StandardInput.Close()
-        if (!$probe.WaitForExit(30000)) {
-            $probe.Kill()
-            throw 'The standard-user probe timed out'
-        }
-        if ($probe.ExitCode -ne 0 -or $testOutput.Result -notmatch 'test result: ok\. 1 passed;') {
-            Write-Host $testOutput.Result
-            throw "The standard-user probe did not pass exactly one test ($($probe.ExitCode))"
-        }
-    } finally { $probe.Dispose() }
+    function Invoke-ServiceProbe([switch]$Offline) {
+        $start = [System.Diagnostics.ProcessStartInfo]::new($env:AV_SMOKE_PROBE)
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.Environment['AV_SMOKE_ACCOUNT'] = $user
+        if ($Offline) { $start.Environment['AV_SMOKE_OFFLINE'] = '1' }
+        $start.ArgumentList.Add('--ignored')
+        $start.ArgumentList.Add('--exact')
+        $start.ArgumentList.Add('peercred::windows_tests::the_installed_service_accepts_an_enrolled_user_who_cannot_read_the_vault')
+        $probe = [System.Diagnostics.Process]::Start($start)
+        try {
+            $testOutput = $probe.StandardOutput.ReadToEndAsync()
+            $probe.StandardInput.WriteLine($testPassword)
+            $probe.StandardInput.Close()
+            if (!$probe.WaitForExit(30000)) {
+                $probe.Kill()
+                throw 'The standard-user probe timed out'
+            }
+            $output = $testOutput.Result
+            if ($probe.ExitCode -ne 0 -or $output -notmatch 'test result: ok\. 1 passed;') {
+                Write-Host $output
+                throw "The standard-user probe did not pass exactly one test ($($probe.ExitCode))"
+            }
+            if ($Offline) {
+                if ($output -notmatch 'Get-Service agent-vault') {
+                    throw 'The enrolled CLI did not print the service hint'
+                }
+            } elseif ($output -notmatch '"ok"\s*:\s*true') {
+                throw 'The enrolled CLI did not return a successful JSON status'
+            }
+        } finally { $probe.Dispose() }
+    }
+
+    Invoke-ServiceProbe
+    Stop-Service agent-vault
+    Invoke-ServiceProbe -Offline
     Write-Host 'SCM service, enrolled standard-user control and vault DACL passed'
 } finally {
     & "$stage/bin/agent-vault.exe" system-setup uninstall

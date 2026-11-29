@@ -1070,3 +1070,39 @@ from = 'if !dacl_matches_aces(path, aces)? {'
 to = 'if !dacl_matches_aces(path, aces)? && aces.len() > 3 {'
 test = "retained_directories_require_both_a_trusted_owner_and_exact_access"
 target = "windows"
+
+[[mutation]]
+name = "the vault override lowers the required Windows pipe owner"
+file = "src/http_client.rs"
+from = '''    if installed {
+        service()'''
+to = '''    if installed && !crate::vault_overridden() {
+        service()'''
+test = "windows_control_contract_ignores_environment_when_selecting_the_service_owner"
+target = "windows"
+
+[[mutation]]
+name = "the data root grants write rights to the service account"
+file = "src/setup.rs"
+from = '''(A;;0x1200a9;;;{service_sid})")'''
+to = '''(A;;FA;;;{service_sid})")'''
+test = "the_data_root_grants_only_system_admin_and_service_access"
+target = "windows"
+
+[[mutation]]
+name = "the elevated CLI loads static dependencies without a System32 restriction"
+file = "build.rs"
+from = 'println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");'
+to = 'println!("cargo:rerun-if-changed=build.rs");'
+test = "the_cli_loads_static_dependencies_from_system32"
+target = "windows"
+test_suite = "windows_binary"
+
+[[mutation]]
+name = "elevated upgrade reaches the ordinary CLI entry point"
+file = "src/bin/agent-vault.rs"
+from = '&& av_daemon::peercred::effective_uid() == Some(0)'
+to = '&& av_daemon::peercred::effective_uid() == Some(u32::MAX)'
+test = "elevated_upgrade_options_are_handled_before_ordinary_cli_startup"
+target = "windows"
+test_suite = "windows_binary"

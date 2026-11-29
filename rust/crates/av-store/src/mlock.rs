@@ -880,3 +880,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn enrollment_refuses_a_group_sid() {
+    // The well-known Everyone account name is invariant in Windows SID lookup.
+    assert_eq!(
+        winacl::sid_for_account("Everyone").unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}

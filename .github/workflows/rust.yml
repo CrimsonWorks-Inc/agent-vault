@@ -106,6 +106,10 @@ jobs:
           if (@($probe).Count -ne 1) { throw 'The service isolation probe was not compiled' }
           "AV_SMOKE_PROBE=$($probe.executable)" >> $env:GITHUB_ENV
 
+      - name: Probe Windows loopback SMB
+        shell: pwsh
+        run: '& $env:AV_SMOKE_PROBE --exact peercred::windows_tests::remote_open_is_refused_when_loopback_smb_is_available --nocapture'
+
       - name: Build and test the Windows archive
         working-directory: .
         shell: pwsh

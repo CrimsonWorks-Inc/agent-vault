@@ -229,11 +229,8 @@ fn unknown_flag_on_status_is_ignored_and_a_down_daemon_is_exit_3() {
     #[cfg(windows)]
     {
         let stderr = text(&out.stderr);
-        assert!(stderr.contains("Get-Service agent-vault"), "{stderr}");
-        assert!(
-            stderr.contains("another process holds the control pipe"),
-            "{stderr}"
-        );
+        assert!(stderr.contains("agent-vault daemon"), "{stderr}");
+        assert!(!stderr.contains("Get-Service"), "{stderr}");
     }
 }
 

@@ -1245,3 +1245,11 @@ from = '''if std::fs::symlink_metadata(&kp).is_ok_and(|m| crate::platform::is_li
 to = '''if std::fs::symlink_metadata(&kp).is_ok_and(|m| !crate::platform::is_link(&m)) {'''
 test = "vault_creation_refuses_a_reparse_point_at_the_device_key"
 target = "windows"
+
+[[mutation]]
+name = "a group SID can be enrolled as a user"
+file = "src/mlock.rs"
+from = '''if use_ != SidTypeUser {'''
+to = '''if use_ != SidTypeUser && account_name.is_empty() {'''
+test = "enrollment_refuses_a_group_sid"
+target = "windows"
