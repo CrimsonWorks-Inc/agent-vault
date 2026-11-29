@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.0
+
+- **ioLite Browser installs from the CLI.** On an Apple Silicon Mac,
+  `agent-vault browser install` installs the ioLite Browser of this release
+  and opens it. It's checked the way the companion is: the checksum, the
+  build provenance (when `gh` is installed), and the app's id, release and
+  code signature. macOS opens the checked copy without asking.
+  `browser upgrade` replaces it after the CLI is upgraded. Quit the browser
+  first: an upgrade never quits it, since it holds your tabs.
+  `browser open` opens it.
+- **The release builds the browser.** It's built from `iolite_browser` and
+  ioLite Guardian at the commits `packaging/browser/sources.json` pins, and
+  published as `iolite-browser-<version>.dmg` with the release's other
+  files, listed in `SHA256SUMS` and with build provenance. "Run workflow" on
+  the browser workflow dry-builds it on any branch.
+- **A Homebrew cask for it.** `crimsonworks-inc/tap/iolite-browser`
+  installs the same `.dmg`. Homebrew marks its copy as downloaded, so macOS
+  won't open it until the browser is notarized; the cask's caveats point at
+  `agent-vault browser install`, as the companion's do.
+- **One installer for both apps.** The companion and the browser now share
+  the same install code. Nothing changes for the companion.
+
 ## 0.7.0
 
 - **A browser proxy for ioLite Browser.** The daemon now runs a second
