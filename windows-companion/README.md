@@ -10,8 +10,9 @@ The WPF app uses the CLI's JSON interface. It looks for
 `%ProgramFiles%\agent-vault\bin\agent-vault.exe` first, then checks absolute
 directories on PATH. It refreshes on watch events and every 15 seconds.
 Approving, denying and unlocking open the vault in your browser, where
-enrolled Windows Hello can be used via WebAuthn. The companion uses local
-Windows notifications under `com.iolitelabs.agentvault.companion`.
+enrolled Windows Hello can be used via WebAuthn. The companion registers a
+per-user Start menu shortcut for Windows notifications under
+`com.iolitelabs.agentvault.companion`.
 
 The companion offers session revocation, stopping or checking keys,
 connecting supported agents, locking the vault, and a confirmed panic action.
@@ -65,5 +66,6 @@ is named `agent-vault-companion-<version>-windows-x64.zip` and contains
    returns. Turn it off and repeat to verify the login entry was removed.
 
 Windows CI renders the flyout from sample data and uploads a WPF preview of the
-toast text alongside the actual Windows toast XML. Step 4 verifies the banner
-in the Windows shell.
+toast text alongside the actual Windows toast XML. It also attempts to capture
+the native banner and records the runner's result. Step 4 verifies the banner
+in the Windows 11 shell.

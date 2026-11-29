@@ -19,12 +19,11 @@ internal static class NativeToastPreview
             return;
         }
         using var toast = new Toasts(() => { });
-        if (toast.AvailabilityProblem is { } problem)
+        if (toast.Post(notice) is { } problem)
         {
             Record(directory, problem);
             return;
         }
-        toast.Post(notice);
         var frame = new DispatcherFrame();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         var attempts = 0;
@@ -42,7 +41,8 @@ internal static class NativeToastPreview
                 or System.Runtime.InteropServices.COMException) { }
             if (++attempts >= 12)
             {
-                Record(directory, "The Windows shell did not expose the sample toast to UI Automation.");
+                Record(directory, "The Windows shell did not expose the sample toast to UI Automation. " +
+                    (toast.AvailabilityProblem ?? "Notifications were enabled."));
                 frame.Continue = false;
             }
         };

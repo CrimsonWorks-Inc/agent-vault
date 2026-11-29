@@ -53,6 +53,7 @@ internal sealed class Toasts : IDisposable
             using var server = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ActivationId:B}\LocalServer32");
             server.SetValue("", Settings.QuotedExecutable + " --toast-activated");
             Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(Id));
+            ToastShortcut.Install(Id, ActivationId);
             var id = ActivationId;
             Marshal.ThrowExceptionForHR(CoRegisterClassObject(ref id, new ToastClassFactory(showFlyout), 4, 1, out registration));
             notifier = ToastNotificationManager.CreateToastNotifier(Id);
@@ -79,11 +80,17 @@ internal sealed class Toasts : IDisposable
         }
     }
 
-    public void Post(Notice notice)
+    public string? Post(Notice notice)
     {
-        if (Blocked) return;
-        try { notifier?.Show(new ToastNotification(Payload(notice))); }
-        catch (COMException) { }
+        if (notifier is null) return registrationProblem;
+        // The shell enforces notification settings even when they cannot be
+        // queried yet, such as before the app's first notification.
+        try
+        {
+            notifier.Show(new ToastNotification(Payload(notice)));
+            return null;
+        }
+        catch (COMException error) { return $"Windows could not post the toast (0x{error.HResult:X8})."; }
     }
 
     internal static XmlDocument Payload(Notice notice)
