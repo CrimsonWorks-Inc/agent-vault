@@ -48,6 +48,8 @@ public static partial class Model
 {
     [GeneratedRegex(@"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdPattern();
+    [GeneratedRegex(@"\A[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex HostPattern();
     public static bool SafeId(string? value) => value is not null && IdPattern().IsMatch(value);
     public static string Clean(string value, int length)
     {
@@ -56,7 +58,7 @@ public static partial class Model
         {
             if (Rune.GetUnicodeCategory(rune) != UnicodeCategory.Control &&
                 rune.Value is not (0x061c or 0x200e or 0x200f or
-                    >= 0x202a and <= 0x202e or >= 0x2066 and <= 0x2069))
+                    >= 0x202a and <= 0x202e or >= 0x2066 and <= 0x2069 or 0xfffe or 0xffff))
                 result.Append(rune.ToString());
         }
         var text = result.ToString().Trim();
@@ -104,9 +106,13 @@ public static partial class Model
         var kind = row.String("kind") ?? "";
         var proposal = row.At("proposal");
         var slug = kind == "credential" ? proposal.String("slug") : null;
-        var hosts = kind == "credential"
-            ? row.At("hosts").Rows().Select(host => host.Text()).OfType<string>().Select(host => Clean(host, 253)).ToArray()
-            : [];
+        string[] hosts = [];
+        if (kind == "credential")
+        {
+            var recorded = row.At("hosts").Rows().Select(host => host.Text()).ToArray();
+            if (recorded.All(host => host is not null && HostPattern().IsMatch(host)))
+                hosts = recorded.OfType<string>().ToArray();
+        }
         var facts = new List<Fact>();
         void Add(string label, string? value)
         {
@@ -141,7 +147,8 @@ public static partial class Model
                 break;
             case "credential":
                 Add("Name", slug is null ? null : Clean(slug, 40));
-                if (proposal.String("kind") is { } service) Add("Service", Service(service, ""));
+                if (proposal.String("kind") is { } service)
+                    Add("Service", service == "http" ? "Another service" : KnownService(service) ?? Clean(service, 30));
                 break;
             case "request":
                 if (row.String("headline") is { } headline) Add("Would send", Clean(headline, 120));
@@ -167,7 +174,9 @@ public static partial class Model
             null => Health.Unknown,
             _ => Health.Problem
         };
-        return new Key(slug!, Service(row.String("kind"), row.At("connector").String("host") ?? ""),
+        var host = Clean(row.At("connector").String("host") ?? "", 40);
+        var service = KnownService(row.String("kind")) ?? (host.Length > 0 ? host : "Other service");
+        return new Key(slug!, service,
             health, row.At("quarantine").Present(), row.At("expiry_warning").Present());
     });
 
@@ -178,14 +187,14 @@ public static partial class Model
         : element.Rows() is { Length: > 0 } rows
             ? Clean(string.Join(", ", rows.Select(row => row.Text() ?? row.Number()).OfType<string>()), 80) : null;
 
-    private static string Service(string? kind, string host) => kind switch
+    private static string? KnownService(string? kind) => kind switch
     {
         "anthropic" => "Anthropic",
         "openai" => "OpenAI",
         "google-genai" => "Google Gemini",
         "github" => "GitHub",
         "slack" => "Slack",
-        _ => Clean(host, 40) is { Length: > 0 } cleaned ? cleaned : "Other service"
+        _ => null
     };
 
     public static string Count(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";

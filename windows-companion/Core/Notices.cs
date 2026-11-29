@@ -109,7 +109,7 @@ public sealed class Notices
         {
             var to = Hosts(item) is { } hosts ? $"It would be sent only to {hosts}."
                 : "Check where it would be sent before you add it.";
-            return item.Get("Service") is { } service && service != "Other service" ? $"{service} key. {to}" : to;
+            return item.Get("Service") is { } service && service != "Another service" ? $"{service} key. {to}" : to;
         }
         return item.Kind == "request" && item.Get("Would send") is { } what ? $"Would send: {what}" : null;
     }

@@ -9,6 +9,8 @@ namespace AgentVault.Companion;
 public sealed partial class Cli
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+    private Process? webServer;
+    private Task? webServerExit;
 
     public static string? FindExecutable()
     {
@@ -87,6 +89,11 @@ public sealed partial class Cli
         {
             return default;
         }
+        catch (IOException)
+        {
+            Stop(process);
+            return default;
+        }
     }
 
     public async Task Watch(Action refresh, CancellationToken cancellation)
@@ -100,9 +107,15 @@ public sealed partial class Cli
                 {
                     using var stop = cancellation.Register(() => Stop(process));
                     var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cancellation);
-                    while (await process.StandardOutput.ReadLineAsync(cancellation) is { } line)
-                        if (Parse(line).ValueKind == JsonValueKind.Object) refresh();
-                    await errors;
+                    try
+                    {
+                        while (await process.StandardOutput.ReadLineAsync(cancellation) is { } line)
+                            if (Parse(line).ValueKind == JsonValueKind.Object) refresh();
+                    }
+                    catch (IOException) when (!cancellation.IsCancellationRequested) { }
+                    finally { Stop(process); }
+                    try { await errors; }
+                    catch (IOException) when (!cancellation.IsCancellationRequested) { }
                     refresh();
                 }
             }
@@ -114,39 +127,79 @@ public sealed partial class Cli
         Action<string> launch, CancellationToken cancellation)
     {
         if (action.WebRoute is not { } route || FindExecutable() is not { } executable) return false;
-        using var process = Start(executable, ["ui", "--no-open"]);
+        if (webServer is { } previous)
+        {
+            Stop(previous);
+            if (webServerExit is { } exit) await exit;
+            webServer = null;
+            webServerExit = null;
+        }
+        var process = Start(executable, ["ui", "--no-open"]);
         if (process is null) return false;
-        using var stop = cancellation.Register(() => Stop(process));
+        var stop = cancellation.Register(() => Stop(process));
         var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cancellation);
-        var opened = false;
         try
         {
-            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(Timeout);
+            var link = await ReadWebLink(process.StandardOutput, deadline.Token);
+            if (link is not null && ownsPort(link, process.Id))
             {
-                deadline.CancelAfter(Timeout);
-                while (await process.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
-                {
-                    var parsed = Parse(line);
-                    if (parsed.ValueKind != JsonValueKind.Object) continue;
-                    var url = parsed.At("data").String("url") ?? parsed.String("url");
-                    if (CheckedLink(url) is not { } link || !ownsPort(link, process.Id)) break;
-                    launch(link.OriginalString + route);
-                    opened = true;
-                    break;
-                }
-            }
-            if (opened)
-            {
-                await process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, cancellation);
-                await errors;
+                launch(link.OriginalString + route);
+                webServer = process;
+                webServerExit = DrainWebServer(process, errors, stop, cancellation);
+                return true;
             }
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { }
+        catch (IOException) { }
         finally
         {
-            if (!opened) Stop(process);
+            if (webServer != process)
+            {
+                using (process)
+                using (stop)
+                {
+                    Stop(process);
+                    try { await errors; }
+                    catch (IOException) { }
+                    catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                }
+            }
         }
-        return opened;
+        return false;
+    }
+
+    internal static async Task<Uri?> ReadWebLink(TextReader reader, CancellationToken cancellation)
+    {
+        var output = new StringBuilder();
+        while (await reader.ReadLineAsync(cancellation) is { } line)
+        {
+            output.AppendLine(line);
+            if (output.Length > 65536) break;
+            var parsed = Parse(output.ToString());
+            if (parsed.ValueKind != JsonValueKind.Object) continue;
+            if (parsed.At("ok").ValueKind == JsonValueKind.False) return null;
+            return CheckedLink(parsed.At("data").String("url") ?? parsed.String("url"));
+        }
+        return null;
+    }
+
+    private static async Task DrainWebServer(Process process, Task errors,
+        CancellationTokenRegistration stop, CancellationToken cancellation)
+    {
+        using (process)
+        using (stop)
+        {
+            try
+            {
+                await process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, cancellation);
+                await errors;
+                await process.WaitForExitAsync(cancellation);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (IOException) { Stop(process); }
+        }
     }
 
     [GeneratedRegex(@"\Ahttp://localhost:[0-9]{1,5}/\?t=[A-Za-z0-9_.~-]+\z", RegexOptions.CultureInvariant)]

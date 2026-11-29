@@ -151,4 +151,36 @@ public class ParityTests
     [InlineData("http://localhost.example:7412/?t=sample-only", false)]
     public void OnlyExpectedSingleUseLinksAreOpened(string value, bool allowed)
         => Assert.Equal(allowed, Cli.CheckedLink(value) is not null);
+
+    [Fact]
+    public async Task WebLinkReadsTheCliPrettyPrintedEnvelope()
+    {
+        using var reader = new StringReader("""
+            {
+              "data": {
+                "port": 7412,
+                "url": "http://localhost:7412/?t=fixture-only"
+              },
+              "ok": true
+            }
+            """);
+        var link = await Cli.ReadWebLink(reader, CancellationToken.None);
+        Assert.Equal("http://localhost:7412/?t=fixture-only", link?.OriginalString);
+    }
+
+    [Fact]
+    public void ProbeResultsUseOnlyFixedWording()
+    {
+        var data = Cli.ReadEnvelope("""
+            {"ok":true,"data":{"results":[
+              {"slug":"ready","ok":true},
+              {"slug":"stopped","ok":false,"error":"AV_QUARANTINED"},
+              {"slug":"failed","ok":false,"error":"agent-supplied string"}]}}
+            """);
+        var report = new VaultAction(ActionKind.TestKeys).Success(Busy(), data);
+        Assert.Contains("1 of 2 checked keys passed.", report);
+        Assert.Contains("Stopped, so not checked: stopped.", report);
+        Assert.Contains("Failed: failed.", report);
+        Assert.DoesNotContain("agent-supplied string", report);
+    }
 }

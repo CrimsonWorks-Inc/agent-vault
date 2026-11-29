@@ -22,9 +22,9 @@ internal static class Program
     private static void Main(string[] args)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        if (args is ["--render-previews", var directory])
+        if (args is ["--render-previews", _] or ["--render-previews", _, "--try-native-toast"])
         {
-            Preview.Render(directory);
+            Preview.Render(args[1], args.Length == 3);
             return;
         }
         using var mutex = new Mutex(true, @"Local\com.iolitelabs.agentvault.companion", out var first);
@@ -140,13 +140,8 @@ internal sealed class TrayCompanion : IDisposable
             if (action.WebRoute is not null)
             {
                 flyout.Tell("Opening the vault…");
-                var opened = await cli.OpenWeb(action, Listeners.OwnedBy, target =>
-                {
-                    Settings.Open(target);
-                    flyout.Tell("");
-                    acting = false;
-                }, lifetime.Token);
-                if (!opened) flyout.Tell("Could not open the vault.");
+                var opened = await cli.OpenWeb(action, Listeners.OwnedBy, Settings.Open, lifetime.Token);
+                flyout.Tell(opened ? "" : "Could not open the vault.");
                 return;
             }
             var ended = action.Kind switch
@@ -160,7 +155,7 @@ internal sealed class TrayCompanion : IDisposable
             var data = await cli.Act(action, lifetime.Token);
             var ok = data.ValueKind != System.Text.Json.JsonValueKind.Undefined;
             if (!ok) notices.NotEnded(ended);
-            flyout.Tell(ok ? action.Success(snapshot) : "That did not work. Check that agent-vault is answering.");
+            flyout.Tell(ok ? action.Success(snapshot, data) : "That did not work. Check that agent-vault is answering.");
             RequestRefresh();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -224,7 +219,7 @@ internal sealed class TrayCompanion : IDisposable
 
 internal static class Preview
 {
-    public static void Render(string directory)
+    public static void Render(string directory, bool tryNative)
     {
         Directory.CreateDirectory(directory);
         var now = DateTimeOffset.UtcNow;
@@ -237,6 +232,7 @@ internal static class Preview
                 new("expired-key", "Other service", Health.Problem, false, false)]
         };
         var flyout = new Flyout();
+        flyout.ExpandRequestForPreview("sr_example");
         flyout.Paint(state, true, false, false);
         flyout.SavePreview(Path.Combine(directory, "flyout.png"));
 
@@ -257,5 +253,6 @@ internal static class Preview
         preview.Measure(new System.Windows.Size(380, 250));
         preview.Arrange(new Rect(0, 0, 380, preview.DesiredSize.Height));
         Flyout.SaveImage(preview, Path.Combine(directory, "toast-preview.png"));
+        if (tryNative) NativeToastPreview.TryCapture(notice, directory);
     }
 }

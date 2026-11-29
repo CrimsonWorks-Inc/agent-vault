@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
@@ -16,6 +17,7 @@ internal sealed class Flyout : Window
     private readonly StackPanel content = new();
     private readonly TextBlock heading = new() { FontSize = 19, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock feedback = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+    private readonly HashSet<string> expanded = new();
     private string? rendered;
 
     public event Action<VaultAction>? Invoked;
@@ -34,9 +36,9 @@ internal sealed class Flyout : Window
         MaxHeight = 620;
         SizeToContent = SizeToContent.Height;
         FontSize = 13;
-        SetResourceReference(BackgroundProperty, SystemColors.WindowBrushKey);
-        SetResourceReference(ForegroundProperty, SystemColors.WindowTextBrushKey);
-        var root = new DockPanel { Margin = new Thickness(16, 12, 16, 12) };
+        SetResourceReference(BackgroundProperty, "FlyoutBackground");
+        SetResourceReference(ForegroundProperty, "FlyoutForeground");
+        var root = new DockPanel();
         DockPanel.SetDock(heading, Dock.Top);
         heading.Margin = new Thickness(0, 0, 0, 10);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
@@ -45,7 +47,7 @@ internal sealed class Flyout : Window
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
         root.Children.Add(feedback);
         root.Children.Add(new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        Content = root;
+        Content = new Border { Padding = new Thickness(16, 12, 16, 12), Child = root };
         PreviewKeyDown += (_, args) =>
         {
             if (args.Key != System.Windows.Input.Key.Escape) return;
@@ -61,6 +63,7 @@ internal sealed class Flyout : Window
 
     public void Paint(Snapshot state, bool notifications, bool startAtLogin, bool blocked)
     {
+        ApplyTheme();
         var rows = Menu.Rows(state, DateTimeOffset.UtcNow);
         var signature = System.Text.Json.JsonSerializer.Serialize(new { state.Heading, rows, state.Agents, notifications, startAtLogin, blocked });
         if (signature == rendered) return;
@@ -81,15 +84,24 @@ internal sealed class Flyout : Window
             foreach (var agent in state.Agents)
                 Add(links, agent.Connected ? new($"{agent.Name} · connected")
                     : new($"Connect {agent.Name}", new(ActionKind.Connect, agent.Id)), false);
-            settings.Children.Add(new Expander { Header = "Connect agents", Content = links });
+            settings.Children.Add(Expandable("Connect agents", "Connect agents", links));
         }
 
         content.Children.Add(new Separator());
-        content.Children.Add(new Expander { Header = "Settings", Content = settings, Margin = new Thickness(0, 4, 0, 4) });
+        content.Children.Add(Expandable("Settings", "Settings", settings));
         var bar = new WrapPanel();
         bar.Children.Add(Button("Refresh", () => Invoked?.Invoke(new(ActionKind.Refresh))));
         bar.Children.Add(Button("Quit companion", () => Invoked?.Invoke(new(ActionKind.Quit))));
         content.Children.Add(bar);
+    }
+
+    private void ApplyTheme()
+    {
+        var dark = !SystemParameters.HighContrast && Microsoft.Win32.Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme", 1) is 0;
+        Resources["FlyoutBackground"] = dark ? new SolidColorBrush(Color.FromRgb(31, 32, 36)) : SystemColors.WindowBrush;
+        Resources["FlyoutForeground"] = dark ? Brushes.WhiteSmoke : SystemColors.WindowTextBrush;
     }
 
     public void Tell(string message)
@@ -128,10 +140,12 @@ internal sealed class Flyout : Window
         var widget = (FrameworkElement)Content;
         widget.Measure(new Size(Width - 16, 620));
         widget.Arrange(new Rect(0, 0, Width - 16, Math.Min(620, widget.DesiredSize.Height)));
-        SaveImage(widget, path);
+        SaveImage(widget, path, Background);
     }
 
-    internal static void SaveImage(FrameworkElement widget, string path)
+    public void ExpandRequestForPreview(string id) => expanded.Add($"{ActionKind.Review}/{id}");
+
+    internal static void SaveImage(FrameworkElement widget, string path, Brush? background = null)
     {
         var image = new RenderTargetBitmap((int)Math.Ceiling(widget.ActualWidth),
             (int)Math.Ceiling(widget.ActualHeight), 96, 96, PixelFormats.Pbgra32);
@@ -139,7 +153,7 @@ internal sealed class Flyout : Window
         using (var context = canvas.RenderOpen())
         {
             var bounds = new Rect(0, 0, widget.ActualWidth, widget.ActualHeight);
-            context.DrawRectangle(SystemColors.WindowBrush, null, bounds);
+            context.DrawRectangle(background ?? SystemColors.WindowBrush, null, bounds);
             context.DrawRectangle(new VisualBrush(widget), null, bounds);
         }
         image.Render(canvas);
@@ -177,10 +191,21 @@ internal sealed class Flyout : Window
         }
         else
         {
-            var expander = new Expander { Header = label, Content = nested };
-            AutomationProperties.SetName(expander, row.Label);
-            panel.Children.Add(expander);
+            var detailAction = children[^1].Action;
+            var key = detailAction?.Value is { } id ? $"{detailAction.Kind}/{id}" : row.Label;
+            panel.Children.Add(Expandable(label, key, nested, row.Label));
         }
+    }
+
+    private Expander Expandable(object header, string key, Panel body, string? accessibleName = null)
+    {
+        var expander = new Expander { Header = header, Content = body, IsExpanded = expanded.Contains(key),
+            Margin = new Thickness(0, 3, 0, 3) };
+        expander.SetResourceReference(Control.ForegroundProperty, "FlyoutForeground");
+        AutomationProperties.SetName(expander, accessibleName ?? key);
+        expander.Expanded += (_, args) => { if (args.Source == expander) expanded.Add(key); };
+        expander.Collapsed += (_, args) => { if (args.Source == expander) expanded.Remove(key); };
+        return expander;
     }
 
     private static Button Button(string label, Action onClick)
@@ -201,6 +226,7 @@ internal sealed class Flyout : Window
     private static CheckBox Check(string label, bool value, Action<bool> change)
     {
         var control = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0, 5, 0, 5) };
+        control.SetResourceReference(Control.ForegroundProperty, "FlyoutForeground");
         control.Click += (_, _) => change(control.IsChecked == true);
         return control;
     }

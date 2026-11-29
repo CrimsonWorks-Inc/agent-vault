@@ -36,7 +36,7 @@ jobs:
       - name: Render the flyout and toast content
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath ./publish/agent-vault-companion.exe -ArgumentList '--render-previews', 'previews' -Wait -PassThru
+          $process = Start-Process -FilePath ./publish/agent-vault-companion.exe -ArgumentList '--render-previews', 'previews', '--try-native-toast' -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           foreach ($preview in 'flyout.png', 'toast-preview.png', 'toast.xml') {
             if (!(Test-Path "previews/$preview")) { throw "Missing $preview" }

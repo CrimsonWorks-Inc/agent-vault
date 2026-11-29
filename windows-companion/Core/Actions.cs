@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace AgentVault.Companion;
 
 public enum ActionKind
@@ -50,14 +52,54 @@ public record VaultAction(ActionKind Kind, string? Value = null)
         _ => null
     };
 
-    public string Success(Snapshot snapshot) => Kind switch
+    public string Success(Snapshot snapshot, JsonElement data) => Kind switch
     {
         ActionKind.Revoke => $"Revoked “{snapshot.Sessions?.FirstOrDefault(s => s.Id == Value)?.Label ?? Model.Clean(Value ?? "", 32)}”.",
         ActionKind.Panic => "Every session is revoked and everything waiting was denied.",
         ActionKind.Connect when Agents.FirstOrDefault(agent => agent.Id == Value) is { } agent =>
             $"{agent.Name} is connected. Restart {agent.Name} so it picks up the vault.",
+        ActionKind.TestKeys => KeyChecks.Report(data.At("results").Rows()),
+        ActionKind.TestKey when Model.SafeId(Value) => KeyChecks.Report([data], Value),
         _ => "Done."
     };
+}
+
+internal static class KeyChecks
+{
+    private enum Result { Passed, Failed, Untestable, Stopped, Limited }
+
+    public static string Report(JsonElement[] rows, string? single = null)
+    {
+        var groups = new Dictionary<Result, List<string>>();
+        foreach (var row in rows)
+        {
+            var slug = single ?? row.String("slug");
+            if (!Model.SafeId(slug)) continue;
+            var result = row.Flag("ok") ? Result.Passed : row.String("rule") == "no_probe" ? Result.Untestable
+                : row.String("error") switch
+                {
+                    "AV_QUARANTINED" => Result.Stopped,
+                    "AV_QUOTA_EXCEEDED" => Result.Limited,
+                    _ => Result.Failed
+                };
+            if (!groups.TryGetValue(result, out var keys)) groups[result] = keys = [];
+            keys.Add(Model.Clean(slug!, 40));
+        }
+        var passed = groups.GetValueOrDefault(Result.Passed)?.Count ?? 0;
+        var tested = passed + (groups.GetValueOrDefault(Result.Failed)?.Count ?? 0);
+        var lines = new List<string> { tested == 0 ? "No key could be checked."
+            : $"{passed} of {Model.Count(tested, "checked key")} passed." };
+        Add(Result.Failed, "Failed: ", ". A failed key may have expired or been revoked.");
+        Add(Result.Untestable, "No automatic check exists for: ");
+        Add(Result.Stopped, "Stopped, so not checked: ");
+        Add(Result.Limited, "Not checked this time (the vault limits how often): ");
+        return string.Join('\n', lines);
+
+        void Add(Result result, string prefix, string suffix = ".")
+        {
+            if (groups.TryGetValue(result, out var keys)) lines.Add(prefix + string.Join(", ", keys) + suffix);
+        }
+    }
 }
 
 public record MenuRow(string Label, VaultAction? Action = null, IReadOnlyList<MenuRow>? Children = null);
