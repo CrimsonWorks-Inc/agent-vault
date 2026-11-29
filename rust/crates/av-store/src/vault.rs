@@ -2572,7 +2572,6 @@ impl Vault {
     /// `src/store/vault.js`.
     pub fn create(dir: &Path, opts: CreateOptions) -> Result<Vault> {
         use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         let probe = VmkWrap {
             class: opts.factor,
             salt: None,
@@ -2597,11 +2596,7 @@ impl Vault {
                 "the passphrase factor needs a passphrase".into(),
             ));
         }
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        crate::platform::create_dir_private(dir)?;
         // A JS vault (vault.json) in the same dir is one too: its device key
         // must never be overwritten. That vault is migrated, not recreated.
         if dir.join(VAULT_DB_FILE).exists() || dir.join(LEGACY_VAULT_FILE).exists() {
@@ -2612,13 +2607,14 @@ impl Vault {
         }
         let device_key = crypto::random_key()?;
         {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(dir.join(DEVICE_KEY_FILE))?;
+            let kp = dir.join(DEVICE_KEY_FILE);
+            if std::fs::symlink_metadata(&kp).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(Error::Invariant("the device key path is a symlink".into()));
+            }
+            let mut ko = std::fs::OpenOptions::new();
+            ko.write(true).create(true).truncate(true);
+            let mut f = crate::platform::open_options_private(&mut ko).open(&kp)?;
+            let _ = crate::platform::set_file_private(&kp);
             f.write_all(device_key.expose())?;
             f.sync_all()?;
         }

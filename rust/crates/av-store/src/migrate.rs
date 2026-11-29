@@ -171,7 +171,20 @@ pub fn js_daemon_running(dir: &Path) -> bool {
 pub fn js_daemon_running_with(dir: &Path, av_run_dir: Option<&OsStr>) -> bool {
     daemon_socket_candidates(dir, av_run_dir)
         .iter()
-        .any(|p| std::os::unix::net::UnixStream::connect(p).is_ok())
+        .any(|p| daemon_socket_live(p))
+}
+
+/// Whether a control endpoint at `p` answers. On Windows the control
+/// channel is a named pipe, so existence of the pipe path is the probe.
+#[cfg(unix)]
+fn daemon_socket_live(p: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(p).is_ok()
+}
+
+/// Windows counterpart of the Unix socket probe.
+#[cfg(windows)]
+fn daemon_socket_live(p: &Path) -> bool {
+    p.exists()
 }
 
 /// Every control socket a migrate of `dir` must treat as the live daemon.
@@ -594,11 +607,7 @@ pub fn migrate(
     let conn = if opts.dry_run {
         crate::db::open_in_memory().map_err(Error::from)?
     } else {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(to)
-            .map_err(Error::from)?;
+        crate::platform::create_dir_private(to).map_err(Error::from)?;
         // A device key already at the target must be this vault's.
         let target_key = to.join(DEVICE_KEY_FILE);
         if target_key.exists() {
@@ -704,8 +713,6 @@ pub fn migrate(
     })
 }
 
-use std::os::unix::fs::DirBuilderExt as _;
-
 /// Whether `path` is a finished `vault.db` that a migration wrote: it opens
 /// read-only, passes `quick_check`, has this build's schema, and its audit
 /// log holds the `vault.migrated` record (the last thing the migration's one
@@ -775,7 +782,7 @@ impl TempDirGuard {
         let mut r = [0u8; 8];
         crypto::fill_random(&mut r).map_err(|_| std::io::Error::other("random source failed"))?;
         let p = std::env::temp_dir().join(format!("av-migrate-{}", crypto::hex(&r)));
-        std::fs::DirBuilder::new().mode(0o700).create(&p)?;
+        crate::platform::create_dir_private(&p)?;
         Ok(TempDirGuard(p))
     }
 }

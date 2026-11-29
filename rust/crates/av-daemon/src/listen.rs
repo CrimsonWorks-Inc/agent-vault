@@ -5,6 +5,7 @@
 //! drops every connection, mid-handshake ones included.
 
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -243,6 +244,7 @@ pub async fn serve_tcp<F, Fut>(
 
 /// Bind the control socket with a narrow umask, so it is never connectable
 /// by anyone else between the bind and the chmod.
+#[cfg(unix)]
 pub fn bind_unix(path: &Path) -> std::io::Result<tokio::net::UnixListener> {
     if path.exists() {
         std::fs::remove_file(path)?;
@@ -252,6 +254,7 @@ pub fn bind_unix(path: &Path) -> std::io::Result<tokio::net::UnixListener> {
 
 /// Serve the control API. With an enrolled uid, a peer that is not this
 /// process's uid, the enrolled uid or root is refused before a byte is read.
+#[cfg(unix)]
 pub fn serve_unix<F, Fut>(
     listener: tokio::net::UnixListener,
     enrolled: Option<u32>,
@@ -285,7 +288,108 @@ where
     }
 }
 
+/// Create the first instance of the control pipe with an explicit DACL
+/// admitting SYSTEM and `sids` only. `FILE_FLAG_FIRST_PIPE_INSTANCE` is
+/// set, so a squatter that already owns the name makes this fail instead
+/// of being replaced (docs/windows.md).
+#[cfg(windows)]
+pub fn bind_pipe(
+    name: &str,
+    sids: &[String],
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServerStream> {
+    let security = crate::peercred::PipeSecurity::new(sids)?;
+    let mut sa = security.security_attributes();
+    let server = unsafe {
+        // SAFETY: `sa` points at the descriptor owned by `security`, which
+        // outlives this create call; tokio copies what it needs to create
+        // the pipe instance.
+        tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .access_inbound(true)
+            .access_outbound(true)
+            .create_with_security_attributes_raw(
+                name,
+                &mut sa as *mut windows_sys::Win32::Security::SECURITY_ATTRIBUTES
+                    as *mut std::ffi::c_void,
+            )
+    };
+    drop(security);
+    server
+}
+
+/// Create the next pipe instance with the same DACL, not first-instance.
+#[cfg(windows)]
+fn next_pipe(
+    name: &str,
+    sids: &[String],
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServerStream> {
+    let security = crate::peercred::PipeSecurity::new(sids)?;
+    let mut sa = security.security_attributes();
+    let server = unsafe {
+        // SAFETY: as in `bind_pipe`.
+        tokio::net::windows::named_pipe::ServerOptions::new()
+            .access_inbound(true)
+            .access_outbound(true)
+            .create_with_security_attributes_raw(
+                name,
+                &mut sa as *mut windows_sys::Win32::Security::SECURITY_ATTRIBUTES
+                    as *mut std::ffi::c_void,
+            )
+    };
+    drop(security);
+    server
+}
+
+/// Serve the control API over the named pipe. The client of each instance
+/// is identified from its process token; with an enrolled SID, a client
+/// that is not this process's user or the enrolled user is refused before
+/// a byte is read. This is the Windows counterpart of the uid check in
+/// `serve_unix`, and speaks the same HTTP as the Unix socket.
+#[cfg(windows)]
+pub fn serve_pipe<F, Fut>(
+    first: tokio::net::windows::named_pipe::NamedPipeServerStream,
+    name: String,
+    allowed_sids: Vec<String>,
+    enrolled: Option<String>,
+    handler: F,
+) -> impl Future<Output = ()> + Send
+where
+    F: Fn(Incoming) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Resp> + Send + 'static,
+{
+    use std::os::windows::io::AsRawHandle;
+    async move {
+        let mut server = first;
+        loop {
+            if server.connect().await.is_err() {
+                match next_pipe(&name, &allowed_sids) {
+                    Ok(n) => server = n,
+                    Err(_) => return,
+                }
+                continue;
+            }
+            let next = next_pipe(&name, &allowed_sids);
+            let connected = server;
+            let Ok(next) = next else { return };
+            server = next;
+            if let Some(want) = &enrolled {
+                let me = crate::peercred::current_user_sid().unwrap_or_default();
+                match crate::peercred::pipe_client_sid(connected.as_raw_handle()) {
+                    Ok(sid) if &sid == want || sid == me => {}
+                    Ok(sid) => {
+                        eprintln!("agent-vault: refused a control connection from SID {sid}");
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            tokio::spawn(serve_conn(connected, handler.clone()));
+        }
+    }
+}
+
 /// `#secureSocket()`.
+#[cfg(unix)]
 pub async fn secure_socket(
     shared: &VaultRef,
     path: &Path,
@@ -348,6 +452,7 @@ pub async fn secure_socket(
     }
 }
 
+#[cfg(unix)]
 fn errno_name(n: i32) -> &'static str {
     match n {
         1 => "EPERM",
@@ -358,6 +463,7 @@ fn errno_name(n: i32) -> &'static str {
 }
 
 /// The group's gid, as `getent group` (or `dscl` on macOS) reports it.
+#[cfg(unix)]
 fn lookup_gid(group: &str) -> Option<u32> {
     let out = std::process::Command::new("getent")
         .args(["group", group])

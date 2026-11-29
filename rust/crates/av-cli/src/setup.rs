@@ -158,6 +158,12 @@ pub fn run_setup_argv(argv: &[String]) -> Exit {
     }
 }
 
+#[cfg(windows)]
+fn dispatch(argv: &[String]) -> Result<(), Die> {
+    win_dispatch(argv)
+}
+
+#[cfg(unix)]
 fn dispatch(argv: &[String]) -> Result<(), Die> {
     if argv.iter().any(|a| a == "--version" || a == "-V") {
         say(&format!("agent-vault-setup {}", env!("CARGO_PKG_VERSION")));
@@ -283,6 +289,8 @@ fn root_dir() -> PathBuf {
     }
     if is_mac() {
         PathBuf::from("/var/db/agent-vault")
+    } else if cfg!(windows) {
+        crate::system_root()
     } else {
         PathBuf::from("/usr/libexec/agent-vault")
     }
@@ -291,11 +299,20 @@ fn root_dir() -> PathBuf {
 fn vault_dir() -> PathBuf {
     if is_mac() {
         root_dir().join("vault")
+    } else if cfg!(windows) {
+        crate::system_vault()
     } else {
         PathBuf::from("/var/lib/agent-vault")
     }
 }
 
+#[cfg(windows)]
+fn run_dir() -> PathBuf {
+    // No run dir on Windows; the pipe name stands in for it.
+    PathBuf::from(crate::pipe_name())
+}
+
+#[cfg(unix)]
 fn run_dir() -> PathBuf {
     if is_mac() {
         root_dir().join("run")
@@ -330,6 +347,15 @@ fn safe_env() -> HashMap<String, String> {
 
 /// Allow-list of privileged helpers. A name that is not here is never run.
 fn bin_candidates(cmd: &str) -> Option<&'static [&'static str]> {
+    #[cfg(windows)]
+    {
+        return Some(match cmd {
+            "sc" => &[r"C:\Windows\System32\sc.exe"],
+            "reg" => &[r"C:\Windows\System32\reg.exe"],
+            _ => return None,
+        });
+    }
+    #[cfg(unix)]
     Some(match cmd {
         "id" => &["/usr/bin/id"],
         "dscl" => &["/usr/bin/dscl"],
@@ -399,6 +425,12 @@ fn is_root() -> bool {
 }
 
 /// `None` when `id -u` fails. Callers treat that as root (fail closed).
+#[cfg(windows)]
+fn current_uid() -> Option<u32> {
+    Some(av_daemon::peercred::effective_uid())
+}
+
+#[cfg(unix)]
 fn current_uid() -> Option<u32> {
     Command::new("/usr/bin/id")
         .arg("-u")
@@ -439,6 +471,7 @@ struct Enrolled {
     uid: u32,
 }
 
+#[cfg(unix)]
 fn enrolled_user(ctx: &Ctx) -> Result<Enrolled, Die> {
     let name = value(&ctx.args, "user")
         .map(str::to_string)
@@ -481,6 +514,7 @@ fn enrolled_user(ctx: &Ctx) -> Result<Enrolled, Die> {
     Ok(Enrolled { name, uid })
 }
 
+#[cfg(unix)]
 fn is_root_owned(path: &Path) -> bool {
     match std::fs::metadata(path) {
         Ok(meta) => meta.uid() == 0 && (meta.mode() & 0o022) == 0,
@@ -488,6 +522,7 @@ fn is_root_owned(path: &Path) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn assert_root_owned_chain(path: &Path, what: &str) -> Result<(), Die> {
     let mut current = path.to_path_buf();
     loop {
@@ -516,6 +551,7 @@ fn assert_root_owned_chain(path: &Path, what: &str) -> Result<(), Die> {
     }
 }
 
+#[cfg(unix)]
 fn user_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
     if is_mac() {
         Ok(run_opts(
@@ -532,6 +568,7 @@ fn user_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
     }
 }
 
+#[cfg(unix)]
 fn group_exists(ctx: &Ctx, name: &str) -> Result<bool, Die> {
     if is_mac() {
         Ok(run_opts(
@@ -750,6 +787,7 @@ pub(crate) fn delete_recorded(dry: bool, items: &[(String, String)], vault: &Pat
     removed
 }
 
+#[cfg(unix)]
 fn create_service_user(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     // Under a dry run the service user was only described, not created, so
     // the plan shows this step anyway.
@@ -835,6 +873,7 @@ fn create_service_user(ctx: &Ctx, state: &mut InstallState) -> Result<(), Die> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn mac_free_uid(ctx: &Ctx) -> Result<u32, Die> {
     if ctx.dry {
         return Ok(399);
@@ -852,6 +891,7 @@ fn mac_free_uid(ctx: &Ctx) -> Result<u32, Die> {
     Err(Die::msg("no free system uid between 300 and 399."))
 }
 
+#[cfg(unix)]
 fn create_client_group(
     ctx: &Ctx,
     enrolled: &Enrolled,
@@ -930,6 +970,7 @@ fn create_client_group(
     Ok(())
 }
 
+#[cfg(unix)]
 fn service_ids(ctx: &Ctx) -> Result<(u32, u32), Die> {
     if ctx.dry {
         return Ok((399, 399));
@@ -945,6 +986,7 @@ fn service_ids(ctx: &Ctx) -> Result<(u32, u32), Die> {
     Ok((uid, gid))
 }
 
+#[cfg(unix)]
 fn client_gid(ctx: &Ctx) -> Result<u32, Die> {
     if ctx.dry {
         return Ok(399);
@@ -973,6 +1015,7 @@ fn client_gid(ctx: &Ctx) -> Result<u32, Die> {
     }
 }
 
+#[cfg(unix)]
 fn make_dir(ctx: &Ctx, path: &Path, mode: u32, uid: u32, gid: u32) -> Result<(), Die> {
     let octal = format!("0{mode:o}");
     if ctx.dry {
@@ -997,6 +1040,7 @@ fn make_dir(ctx: &Ctx, path: &Path, mode: u32, uid: u32, gid: u32) -> Result<(),
     Ok(())
 }
 
+#[cfg(unix)]
 fn build_tree(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> Result<(), Die> {
     let root = root_dir();
     assert_root_owned_chain(root.parent().unwrap_or(&root), "the install root")?;
@@ -1341,6 +1385,7 @@ pub(crate) fn copy_rust_bins(checkout: &Path, app: &Path) -> Result<(), Die> {
             }
             return Err(error);
         }
+        #[cfg(unix)]
         if is_root() && !is_root_owned(&src) {
             eprintln!(
                 "\nwarning  the binary being copied ({}) is writable by uid {}, not root.",
@@ -1415,7 +1460,11 @@ pub(crate) fn copy_dereference(src: &Path, dst: &Path) -> Result<(), Die> {
 fn strip_special_bits(path: &Path) -> Result<(), Die> {
     let meta = std::fs::metadata(path)?;
     let mut perms = meta.permissions();
-    perms.set_mode(perms.mode() & !0o7000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() & !0o7000);
+    }
     std::fs::set_permissions(path, perms)?;
     Ok(())
 }
@@ -1539,6 +1588,7 @@ WantedBy=multi-user.target\n",
     )
 }
 
+#[cfg(unix)]
 fn install_service(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> Result<(), Die> {
     let program = daemon_program();
     let port = service_port(value(&ctx.args, "port"))?;
@@ -1577,6 +1627,7 @@ fn install_service(ctx: &Ctx, enrolled: &Enrolled, state: &mut InstallState) -> 
 
 /// Write a root-owned mode-0644 file. A dry run prints the path and writes
 /// nothing. `chown 0:0` matches `chownSync(path, 0, 0)` in the JS installer.
+#[cfg(unix)]
 fn write_root_file(ctx: &Ctx, path: &Path, body: &str) -> Result<(), Die> {
     if ctx.dry {
         say(&format!(
@@ -1597,6 +1648,7 @@ fn write_root_file(ctx: &Ctx, path: &Path, body: &str) -> Result<(), Die> {
 }
 
 /// Is the service currently known to launchd?
+#[cfg(unix)]
 fn service_loaded() -> bool {
     if !is_root() {
         return false;
@@ -1613,6 +1665,7 @@ fn service_loaded() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(unix)]
 fn sleep_ms(ms: u64) -> Result<(), Die> {
     let bin = resolve_bin("sleep").map_err(Die::msg)?;
     let _ = Command::new(bin)
@@ -1628,6 +1681,7 @@ fn sleep_ms(ms: u64) -> Result<(), Die> {
 /// `launchctl bootout` returns before the job is actually gone, so an
 /// immediate bootstrap fails. Waiting, then kickstart when it is still
 /// registered, is what makes a reinstall reliable.
+#[cfg(unix)]
 fn bootstrap_launchd(ctx: &Ctx) -> Result<(), Die> {
     if ctx.dry {
         say(&format!(
@@ -1719,6 +1773,7 @@ fn bootstrap_launchd(ctx: &Ctx) -> Result<(), Die> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn install(ctx: &Ctx) -> Result<(), Die> {
     install_recording(ctx).map(|_| ())
 }
@@ -1755,6 +1810,7 @@ pub(crate) fn dry_run_recorded_install(from: &Path) -> Result<RecordedInstall, D
     })
 }
 
+#[cfg(unix)]
 fn install_recording(ctx: &Ctx) -> Result<InstallState, Die> {
     require_root(ctx)?;
     if value(&ctx.args, "use-node").is_some() {
@@ -1836,6 +1892,7 @@ fn install_recording(ctx: &Ctx) -> Result<InstallState, Die> {
     Ok(state)
 }
 
+#[cfg(unix)]
 fn uninstall(ctx: &Ctx) -> Result<(), Die> {
     require_root(ctx)?;
     let purge = flag(&ctx.args, "purge");
@@ -1941,6 +1998,7 @@ pub(crate) fn retired_vault_path() -> PathBuf {
     parent.join(format!("agent-vault-retired-{millis}"))
 }
 
+#[cfg(unix)]
 fn status(_ctx: &Ctx) -> Result<(), Die> {
     let installed = state_path().is_file();
     say(&format!("\n{}\n", paint("1", "agent-vault system install")));
@@ -2043,4 +2101,304 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+// ------------------------------------------------------------- Windows
+// The Windows installer: `%ProgramFiles%\agent-vault\bin`, a service named
+// `agent-vault` under its virtual account, and the vault in
+// `%ProgramData%\agent-vault\vault` with a service-only DACL. The one
+// privileged step runs elevated; without elevation it prints the exact
+// command, as the Unix path does without a terminal (docs/windows.md).
+
+#[cfg(windows)]
+fn win_dispatch(argv: &[String]) -> Result<(), Die> {
+    if argv.iter().any(|a| a == "--version" || a == "-V") {
+        say(&format!("agent-vault-setup {}", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    let ctx = Ctx {
+        args: argv.to_vec(),
+        dry: flag(argv, "dry-run"),
+        verb: verb_of(argv),
+    };
+    match ctx.verb.as_str() {
+        "install" => win_install(&ctx),
+        "uninstall" => win_uninstall(&ctx),
+        "status" => win_status(&ctx),
+        _ => {
+            help();
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_require_elevated(ctx: &Ctx) -> Result<(), Die> {
+    if ctx.dry || is_root() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-vault-setup.exe"));
+    Err(Die::new(
+        "this must run in an elevated shell.",
+        format!(
+            "open an elevated terminal and run: \"{}\" {}",
+            exe.display(),
+            ctx.args.join(" ")
+        ),
+    ))
+}
+
+#[cfg(windows)]
+fn win_sc(ctx: &Ctx, args: &[&str]) -> Result<String, Die> {
+    if ctx.dry {
+        say(&format!("       sc {}", args.join(" ")));
+        return Ok(String::new());
+    }
+    let bin = resolve_bin("sc").map_err(Die::msg)?;
+    let out = Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| Die::msg(format!("sc {} failed: {e}", args.join(" "))))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(Die::msg(format!(
+            "sc {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+#[cfg(windows)]
+fn win_source_bin_dir(ctx: &Ctx) -> Result<PathBuf, Die> {
+    let exe = std::env::current_exe().map_err(Die::from)?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(from) = value(&ctx.args, "from") {
+        let f = PathBuf::from(from);
+        candidates.push(f.join("bin"));
+        candidates.push(f);
+    }
+    if let Some(parent) = exe.parent() {
+        candidates.push(parent.to_path_buf());
+        candidates.push(parent.join("bin"));
+        if let Some(up) = parent.parent() {
+            candidates.push(up.join("bin"));
+            candidates.push(up.to_path_buf());
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|d| d.join("agent-vault-daemon.exe").is_file())
+        .ok_or_else(|| {
+            Die::msg("cannot find agent-vault-daemon.exe beside this installer or in --from")
+        })
+}
+
+#[cfg(windows)]
+fn win_install(ctx: &Ctx) -> Result<(), Die> {
+    win_require_elevated(ctx)?;
+    let root = root_dir();
+    let bin_dir = root.join("bin");
+    let vault = vault_dir();
+    let enrolled_name = value(&ctx.args, "user")
+        .map(str::to_string)
+        .or_else(|| std::env::var("USERNAME").ok())
+        .unwrap_or_else(|| "user".into());
+    let port = service_port(value(&ctx.args, "port"))?;
+    if ctx.dry {
+        say(&format!("would install into {}", bin_dir.display()));
+        say(&format!("would create the vault at {}", vault.display()));
+        say("would register the service agent-vault as NT SERVICE\\agent-vault");
+        say(&format!("would enrol {enrolled_name} on the control pipe"));
+        return Ok(());
+    }
+    let src = win_source_bin_dir(ctx)?;
+    std::fs::create_dir_all(&bin_dir)?;
+    for name in [
+        "agent-vault.exe",
+        "agent-vault-daemon.exe",
+        "agent-vault-setup.exe",
+    ] {
+        let from = src.join(name);
+        if from.is_file() {
+            std::fs::copy(&from, bin_dir.join(name))?;
+        }
+    }
+    step(
+        ctx,
+        &format!("installed the binaries in {}", bin_dir.display()),
+    );
+    let daemon_exe = bin_dir.join("agent-vault-daemon.exe");
+    let binpath = format!("\"{}\" --service", daemon_exe.display());
+    // A reinstall keeps the service; create only when it is missing.
+    if win_sc(ctx, &["query", "agent-vault"]).is_err() {
+        win_sc(
+            ctx,
+            &[
+                "create",
+                "agent-vault",
+                &format!("binPath= {binpath}"),
+                "start= auto",
+                "obj= NT SERVICE\\agent-vault",
+                "DisplayName= agent-vault",
+            ],
+        )?;
+    } else {
+        win_sc(
+            ctx,
+            &[
+                "config",
+                "agent-vault",
+                &format!("binPath= {binpath}"),
+                "start= auto",
+                "obj= NT SERVICE\\agent-vault",
+            ],
+        )?;
+    }
+    step(
+        ctx,
+        "registered the service agent-vault (NT SERVICE\\agent-vault)",
+    );
+    let enrolled_sid = av_store::mlock::winacl::sid_for_account(&enrolled_name)
+        .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
+    let service_sid = av_store::mlock::winacl::service_sid("agent-vault")
+        .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
+    std::fs::create_dir_all(&vault)?;
+    av_store::mlock::winacl::protect_path(&vault, &[service_sid])
+        .map_err(|e| Die::msg(format!("cannot protect the vault directory: {e}")))?;
+    step(
+        ctx,
+        &format!("created {} for the service account only", vault.display()),
+    );
+    // The service's environment lives with its SCM key, as a launchd plist
+    // or a systemd unit carries it on Unix.
+    let reg_bin = resolve_bin("reg").map_err(Die::msg)?;
+    let env_value = format!(
+        "AV_VAULT_DIR={}\0AV_ENROLLED_SID={}\0AV_PORT={}\0",
+        vault.display(),
+        enrolled_sid,
+        port
+    );
+    let st = Command::new(reg_bin)
+        .args([
+            "add",
+            r"HKLM\SYSTEM\CurrentControlSet\Services\agent-vault",
+            "/v",
+            "Environment",
+            "/t",
+            "REG_MULTI_SZ",
+            "/d",
+            &env_value,
+            "/f",
+        ])
+        .status()
+        .map_err(Die::from)?;
+    if !st.success() {
+        return Err(Die::msg("reg add for the service environment failed"));
+    }
+    let state = format!(
+        "{{\"version\": \"{}\", \"enrolled_user\": \"{}\", \"enrolled_sid\": \"{}\"}}",
+        env!("CARGO_PKG_VERSION"),
+        enrolled_name,
+        enrolled_sid
+    );
+    std::fs::write(state_path(), state)?;
+    step(ctx, &format!("enrolled {enrolled_name}"));
+    let _ = win_sc(ctx, &["start", "agent-vault"]);
+    step(ctx, "started the service");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
+    win_require_elevated(ctx)?;
+    let purge = flag(&ctx.args, "purge");
+    if ctx.dry {
+        say("would stop and delete the service agent-vault");
+        say(&format!("would remove {}", root_dir().display()));
+        if purge {
+            say(&format!(
+                "would delete the vault at {}",
+                vault_dir().display()
+            ));
+        }
+        return Ok(());
+    }
+    let _ = win_sc(ctx, &["stop", "agent-vault"]);
+    let _ = win_sc(ctx, &["delete", "agent-vault"]);
+    step(ctx, "removed the service agent-vault");
+    let vault = vault_dir();
+    if purge {
+        if vault.exists() {
+            std::fs::remove_dir_all(&vault)?;
+        }
+        step(ctx, "deleted the vault and every credential in it");
+    }
+    let root = root_dir();
+    if root.exists() {
+        std::fs::remove_dir_all(&root)?;
+    }
+    step(ctx, "removed the install tree");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_status(_ctx: &Ctx) -> Result<(), Die> {
+    say(&format!("\n{}\n", paint("1", "agent-vault system install")));
+    let installed = state_path().is_file();
+    say(&format!(
+        "  {}  {}",
+        if installed {
+            paint("32", "ok  ")
+        } else {
+            paint("33", "not installed")
+        },
+        state_path().display()
+    ));
+    match win_sc(
+        &Ctx {
+            args: Vec::new(),
+            dry: false,
+            verb: "status".into(),
+        },
+        &["query", "agent-vault"],
+    ) {
+        Ok(out) => say(&format!(
+            "  {}  service agent-vault {}",
+            paint("32", "ok  "),
+            if out.contains("RUNNING") {
+                "is running"
+            } else {
+                "is not running"
+            }
+        )),
+        Err(_) => say(&format!(
+            "  {}  service agent-vault is not registered",
+            paint("33", "warn")
+        )),
+    }
+    let vault = vault_dir();
+    if vault.exists() {
+        let ok = av_store::mlock::winacl::service_sid("agent-vault")
+            .and_then(|sid| av_store::mlock::winacl::dacl_admits(&vault, &sid))
+            .unwrap_or(false);
+        say(&format!(
+            "  {}  vault {} {}",
+            if ok {
+                paint("32", "ok  ")
+            } else {
+                paint("33", "warn")
+            },
+            vault.display(),
+            if ok {
+                "admits the service account"
+            } else {
+                "does not admit the service account"
+            }
+        ));
+    }
+    Ok(())
+}

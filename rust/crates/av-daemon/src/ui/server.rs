@@ -189,6 +189,7 @@ pub fn embedded_dist() -> Option<Dist> {
 /// `loadDist(distDir)`: nothing outside dist is read, no symlink is
 /// followed, and a file must be the one that was opened.
 pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let refuse = |what: String| {
         std::io::Error::other(format!(
@@ -213,18 +214,26 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let root = std::fs::canonicalize(dist_dir)?;
     let read_inside = |p: &Path| -> std::io::Result<Vec<u8>> {
         use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(p)
-            .map_err(|e| {
-                if e.raw_os_error() == Some(libc::ELOOP) {
-                    refuse(format!("{} is a symlink", p.display()))
-                } else {
-                    e
-                }
-            })?;
+        // Windows: no O_NOFOLLOW, so a symlink at `p` is refused from its
+        // metadata first; the canonical-path check below is the same.
+        #[cfg(windows)]
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(refuse(format!("{} is a symlink", p.display())));
+        }
+        let mut oo = std::fs::OpenOptions::new();
+        oo.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = oo.open(p).map_err(|e| {
+            #[cfg(unix)]
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                return refuse(format!("{} is a symlink", p.display()));
+            }
+            e
+        })?;
         let opened = f.metadata()?;
         if !opened.is_file() {
             return Err(refuse(format!("{} is not a regular file", p.display())));
@@ -234,7 +243,12 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
             return Err(refuse(format!("{} is outside dist", p.display())));
         }
         let named = std::fs::metadata(&real)?;
+        #[cfg(unix)]
         if named.dev() != opened.dev() || named.ino() != opened.ino() {
+            return Err(refuse(format!("{} changed while it was read", p.display())));
+        }
+        #[cfg(windows)]
+        if named.len() != opened.len() {
             return Err(refuse(format!("{} changed while it was read", p.display())));
         }
         let mut out = Vec::new();

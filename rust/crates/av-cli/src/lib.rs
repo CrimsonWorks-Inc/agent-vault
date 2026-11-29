@@ -12,15 +12,58 @@
 //! (the runner, the control-socket client, the install paths,
 //! `sessionRetry`, `COMMAND_NAMES`); [`cli`] is the command tree;
 //! [`commands`] the handlers that live in `index.js`.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod argv;
 pub mod cli;
 pub mod commands;
 pub mod control_commands;
 pub mod files;
+#[allow(unsafe_code)]
 pub(crate) mod http_client;
+#[cfg(unix)]
 pub mod mac_apps;
+/// The macOS companion and browser apps are not on Windows yet: the
+/// commands exist so scripts fail with a plain answer, not a missing
+/// command (docs/windows.md).
+#[cfg(windows)]
+pub mod mac_apps {
+    use crate::{Context, Outcome};
+    use av_core::errors::Exit;
+
+    /// One of the macOS apps (shape kept so call sites do not change).
+    #[derive(Debug)]
+    pub struct Product {
+        /// What messages call it.
+        pub what: &'static str,
+    }
+
+    /// The companion app.
+    pub const COMPANION: Product = Product { what: "companion" };
+    /// ioLite Browser.
+    pub const BROWSER: Product = Product { what: "browser" };
+
+    fn not_on_windows(p: &Product) -> Outcome {
+        Err(crate::CliError {
+            message: format!("the {} app is not on Windows yet", p.what),
+            exit: Exit::Usage,
+            next: None,
+            problem: None,
+            skew: false,
+        })
+    }
+
+    /// Not on Windows yet.
+    pub fn install(_ctx: &Context, p: &Product, _upgrade: bool, _no_open: bool) -> Outcome {
+        let _ = _ctx;
+        not_on_windows(p)
+    }
+
+    /// Not on Windows yet.
+    pub fn open(_ctx: &Context, p: &Product) -> Outcome {
+        not_on_windows(p)
+    }
+}
 pub mod mcp_install;
 pub mod policy_input;
 pub mod prompt;
@@ -29,7 +72,7 @@ pub mod watch;
 pub mod wizards;
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::{json, Map, Value};
@@ -50,8 +93,11 @@ pub const SYSTEM_ROOT: &str = "/var/db/agent-vault";
 /// The system install root: `/var/db/agent-vault` on macOS,
 /// `/usr/libexec/agent-vault` elsewhere. Ports `SYSTEM_ROOT`
 /// (module-private) in `src/cli/index.js`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub const SYSTEM_ROOT: &str = "/usr/libexec/agent-vault";
+/// Windows: `%ProgramFiles%\agent-vault` on a standard install.
+#[cfg(windows)]
+pub const SYSTEM_ROOT: &str = r"C:\Program Files\agent-vault";
 
 /// The system vault dir. Ports `SYSTEM_VAULT` (module-private) in
 /// `src/cli/index.js`.
@@ -59,8 +105,11 @@ pub const SYSTEM_ROOT: &str = "/usr/libexec/agent-vault";
 pub const SYSTEM_VAULT: &str = "/var/db/agent-vault/vault";
 /// The system vault dir. Ports `SYSTEM_VAULT` (module-private) in
 /// `src/cli/index.js`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub const SYSTEM_VAULT: &str = "/var/lib/agent-vault";
+/// Windows: `%ProgramData%\agent-vault\vault` (docs/windows.md).
+#[cfg(windows)]
+pub const SYSTEM_VAULT: &str = r"C:\ProgramData\agent-vault\vault";
 
 /// The system run dir (holds `control.sock`). Ports `SYSTEM_RUN`
 /// (module-private) in `src/cli/index.js`.
@@ -68,13 +117,39 @@ pub const SYSTEM_VAULT: &str = "/var/lib/agent-vault";
 pub const SYSTEM_RUN: &str = "/var/db/agent-vault/run";
 /// The system run dir (holds `control.sock`). Ports `SYSTEM_RUN`
 /// (module-private) in `src/cli/index.js`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub const SYSTEM_RUN: &str = "/run/agent-vault";
+/// Windows has no run dir; the control channel is the named pipe. This
+/// keeps the name for the few messages that mention it.
+#[cfg(windows)]
+pub const SYSTEM_RUN: &str = r"\\.\pipe\agent-vault";
 
 /// Whether the privileged installer has run (`<SYSTEM_ROOT>/state.json`
 /// exists). Ports `SYSTEM_INSTALLED` in `src/cli/index.js`.
 pub fn system_installed() -> bool {
-    Path::new(SYSTEM_ROOT).join("state.json").is_file()
+    system_root().join("state.json").is_file()
+}
+
+/// The system install root, honoring `%ProgramFiles%` on Windows.
+pub fn system_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(pf) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+            return PathBuf::from(pf).join("agent-vault");
+        }
+    }
+    PathBuf::from(SYSTEM_ROOT)
+}
+
+/// The system vault dir, honoring `%ProgramData%` on Windows.
+pub fn system_vault() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(pd) = std::env::var_os("ProgramData").filter(|v| !v.is_empty()) {
+            return PathBuf::from(pd).join("agent-vault").join("vault");
+        }
+    }
+    PathBuf::from(SYSTEM_VAULT)
 }
 
 /// Whether `AGENT_VAULT_DIR` is set. Ports `VAULT_OVERRIDDEN` in
@@ -96,7 +171,14 @@ pub fn vault_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
     if system_installed() {
-        return PathBuf::from(SYSTEM_VAULT);
+        return system_vault();
+    }
+    // Windows dev install: %LOCALAPPDATA%\agent-vault (docs/windows.md).
+    #[cfg(windows)]
+    {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(base).join("agent-vault");
+        }
     }
     home_dir().join(".agent-vault")
 }
@@ -104,18 +186,35 @@ pub fn vault_dir() -> PathBuf {
 /// The control socket path for the vault in use. Ports `SOCKET`
 /// (module-private) in `src/cli/index.js`.
 pub fn socket_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("AGENT_VAULT_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("control.sock");
+    // Windows: the control channel is the named pipe, not a file. The
+    // returned path is only a display name; the pipe name itself comes
+    // from `pipe_name()`.
+    #[cfg(windows)]
+    {
+        return PathBuf::from(pipe_name());
     }
-    if system_installed() {
-        PathBuf::from(SYSTEM_RUN).join("control.sock")
-    } else {
-        vault_dir().join("control.sock")
+    #[cfg(unix)]
+    {
+        if let Some(dir) = std::env::var_os("AGENT_VAULT_DIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(dir).join("control.sock");
+        }
+        if system_installed() {
+            PathBuf::from(SYSTEM_RUN).join("control.sock")
+        } else {
+            vault_dir().join("control.sock")
+        }
     }
+}
+
+/// The Windows control pipe name: `AV_PIPE`, else `\\.\pipe\agent-vault`.
+#[cfg(windows)]
+pub fn pipe_name() -> String {
+    av_daemon::peercred::pipe_name()
 }
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default()
 }
@@ -434,6 +533,7 @@ impl Context {
                 skew: false,
             });
         }
+        #[cfg(unix)]
         if !self.socket.exists() {
             return Err(CliError {
                 message: "the daemon is not running".into(),
@@ -453,7 +553,17 @@ impl Context {
                 problem: None,
                 skew: false,
             })?;
+        #[cfg(unix)]
         let response = http_client::request_unix(&self.socket, method, path, bytes.as_deref(), &[])
+            .map_err(|e| CliError {
+                message: e.to_string(),
+                exit: Exit::DaemonUnreachable,
+                next: Some("agent-vault daemon".into()),
+                problem: None,
+                skew: false,
+            })?;
+        #[cfg(windows)]
+        let response = http_client::request_pipe(&pipe_name(), method, path, bytes.as_deref(), &[])
             .map_err(|e| CliError {
                 message: e.to_string(),
                 exit: Exit::DaemonUnreachable,
@@ -796,6 +906,14 @@ pub(crate) fn root_is_allowed(allow_root: Option<&str>, uid: Option<u32>) -> boo
     }
 }
 
+#[cfg(windows)]
+fn own_uid() -> Option<u32> {
+    // No uid on Windows: 1 means "not the administrator the refusal is
+    // about" unless the token is elevated, which peercred reports as 0.
+    Some(av_daemon::peercred::effective_uid())
+}
+
+#[cfg(unix)]
 fn own_uid() -> Option<u32> {
     std::process::Command::new("/usr/bin/id")
         .arg("-u")
@@ -1464,7 +1582,7 @@ fn refused(answer: &Value) -> bool {
         == Some(NEEDS_SESSION)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod review_probes;
 #[cfg(test)]
 mod tests;

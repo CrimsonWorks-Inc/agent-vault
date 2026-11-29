@@ -59,11 +59,16 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
         eprintln!("agent-vault-daemon: could not turn off core dumps: {e}");
     }
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let (Some(vault_dir), Some(run_dir)) = (env("AV_VAULT_DIR"), env("AV_RUN_DIR")) else {
-        eprintln!("agent-vault-daemon: AV_VAULT_DIR and AV_RUN_DIR must be set; this runs under launchd or systemd");
+    let Some(vault_dir) = env("AV_VAULT_DIR") else {
+        eprintln!("agent-vault-daemon: AV_VAULT_DIR must be set; this runs under launchd, systemd or the Windows service");
         return Exit::Usage;
     };
+    // Windows has no run dir: the control channel is a named pipe, so
+    // AV_RUN_DIR is optional there and defaults to the vault dir.
+    let run_dir = env("AV_RUN_DIR").unwrap_or_else(|| vault_dir.clone());
     if peercred::effective_uid() == 0 {
+        // On Windows this means an elevated administrator token; the
+        // service runs as its virtual account, never elevated (docs/windows.md).
         eprintln!("agent-vault-daemon: refusing to run as root; the service unit must set the service user");
         return Exit::Usage;
     }
@@ -114,7 +119,7 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
 
 async fn run(
     vault_dir: PathBuf,
-    run_dir: PathBuf,
+    #[cfg_attr(windows, allow(unused_variables))] run_dir: PathBuf,
     (port, browser_port): (u16, Option<u16>),
     enrolled: Option<u32>,
     group: Option<String>,
@@ -152,8 +157,7 @@ async fn run(
             return Exit::Failure;
         }
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&vault_dir, std::fs::Permissions::from_mode(0o700));
+            let _ = av_store::platform::set_dir_private(&vault_dir);
         }
         match Vault::create(&vault_dir, CreateOptions::default()) {
             Ok(v) => (v, true),
@@ -167,14 +171,26 @@ async fn run(
         }
     };
     let shared = Shared::new(vault);
+    #[cfg(unix)]
     let socket = run_dir.join("control.sock");
+    #[cfg(windows)]
+    let socket = PathBuf::from(peercred::pipe_name());
     let daemon = match server::Daemon::new(
         shared,
         server::DaemonOptions {
             port,
+            #[cfg(unix)]
             socket_path: Some(socket.clone()),
+            #[cfg(windows)]
+            socket_path: None,
             socket_group: group,
             enrolled_uid: enrolled,
+            #[cfg(windows)]
+            enrolled_sid: std::env::var("AV_ENROLLED_SID")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            #[cfg(windows)]
+            pipe_sids: Vec::new(),
             browser_port,
             ..Default::default()
         },
@@ -204,13 +220,23 @@ async fn run(
     }
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(s) => s,
-        Err(_) => return Exit::Internal,
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
+    #[cfg(unix)]
+    {
+        let mut term =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(s) => s,
+                Err(_) => return Exit::Internal,
+            };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    // Windows: Ctrl-C in a console, or the service dispatcher stops the
+    // process; both end the same way.
+    #[cfg(windows)]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
     daemon.stop().await;
     Exit::Ok

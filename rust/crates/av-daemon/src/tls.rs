@@ -2,7 +2,6 @@
 //! replaces the `openssl` subprocess (an ECDSA P-256 key instead of RSA
 //! 2048; the same names, extensions, lifetime and file layout).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::util::iso_of_ms;
@@ -106,7 +105,7 @@ pub fn ensure_certificate(dir: &Path, force: bool) -> std::io::Result<Certificat
         });
     }
     std::fs::create_dir_all(&p.dir)?;
-    let _ = std::fs::set_permissions(&p.dir, std::fs::Permissions::from_mode(0o700));
+    let _ = av_store::platform::set_dir_private(&p.dir);
     let fail =
         |e: rcgen::Error| std::io::Error::other(format!("could not generate a certificate: {e}"));
     let key = rcgen::KeyPair::generate().map_err(fail)?;
@@ -134,7 +133,13 @@ pub fn ensure_certificate(dir: &Path, force: bool) -> std::io::Result<Certificat
     // even between the write and a chmod.
     write_private(&p.key, key.serialize_pem().as_bytes())?;
     std::fs::write(&p.cert, cert.pem())?;
-    std::fs::set_permissions(&p.cert, std::fs::Permissions::from_mode(0o644))?;
+    // The cert is public: on Unix 0644, on Windows the directory DACL
+    // already limits it to the owner, so no separate step is needed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p.cert, std::fs::Permissions::from_mode(0o644))?;
+    }
     let (pem, fingerprint, not_after) = describe(&p.cert)?;
     Ok(CertificateInfo {
         cert: p.cert,
@@ -148,13 +153,11 @@ pub fn ensure_certificate(dir: &Path, force: bool) -> std::io::Result<Certificat
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    let mut f = av_store::platform::open_options_private(&mut o).open(path)?;
+    let _ = av_store::platform::set_file_private(path);
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -178,13 +181,19 @@ pub fn load_material(cert: &Path, key: &Path) -> std::io::Result<TlsMaterial> {
             ));
         }
     }
-    let mode = std::fs::metadata(key)?.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(std::io::Error::other(format!(
-            "tls key {} is mode {:o}; it must not be readable by others",
-            key.display(),
-            mode
-        )));
+    // On Windows there are no mode bits; the key lives in the vault
+    // directory whose DACL admits only the owner/service, checked there.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(key)?.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(std::io::Error::other(format!(
+                "tls key {} is mode {:o}; it must not be readable by others",
+                key.display(),
+                mode
+            )));
+        }
     }
     Ok(TlsMaterial {
         cert: std::fs::read(cert)?,
@@ -203,8 +212,12 @@ mod tests {
         assert!(a.created);
         assert!(a.pem.contains("BEGIN CERTIFICATE"));
         assert_eq!(a.fingerprint.split(':').count(), 32);
-        let mode = std::fs::metadata(&a.key).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&a.key).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let na = crate::util::parse_iso_ms(a.not_after.as_deref().unwrap()).unwrap();
         assert!(na - crate::util::now_ms() > 800 * 86_400_000);
         let b = ensure_certificate(dir.path(), false).unwrap();
@@ -216,8 +229,10 @@ mod tests {
         assert!(load_material(&c.cert, &c.key).is_ok());
     }
 
+    #[cfg(unix)] // Mode bits are Unix-only; Windows uses the directory DACL.
     #[test]
     fn hardening_a_group_readable_key_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let info = ensure_certificate(dir.path(), false).unwrap();
         std::fs::set_permissions(&info.key, std::fs::Permissions::from_mode(0o640)).unwrap();

@@ -4,7 +4,6 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use av_core::placeholder::parse_at;
@@ -43,6 +42,13 @@ pub enum FileError {
 
 /// The effective uid, from `/usr/bin/id -u` (no `unsafe`). A failure is not
 /// root and matches no file owner, so a forced replace is refused.
+#[cfg(windows)]
+pub(crate) fn euid() -> u32 {
+    // No uid on Windows; ownership is the owner-only DACL (platform.rs).
+    0
+}
+
+#[cfg(unix)]
 pub(crate) fn euid() -> u32 {
     std::process::Command::new("/usr/bin/id")
         .arg("-u")
@@ -54,6 +60,7 @@ pub(crate) fn euid() -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+#[cfg(unix)]
 fn os_eq(err: &std::io::Error, code: i32) -> bool {
     err.raw_os_error() == Some(code)
 }
@@ -61,23 +68,49 @@ fn os_eq(err: &std::io::Error, code: i32) -> bool {
 fn write_all_mode(file: &mut std::fs::File, text: &str, mode: u32) -> Result<(), FileError> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
-    let mut perms = file.metadata()?.permissions();
-    perms.set_mode(mode);
-    file.set_permissions(perms)?;
+    // Windows: no mode bits; the caller applies the owner-only DACL.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = file.metadata()?.permissions();
+        perms.set_mode(mode);
+        file.set_permissions(perms)?;
+    }
+    let _ = mode;
     Ok(())
 }
 
+#[cfg(unix)]
 fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
+}
+
+/// Windows: the volume serial and file index name the same file.
+#[cfg(windows)]
+fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::windows::fs::MetadataExt;
+    (
+        u64::from(meta.volume_serial_number().unwrap_or(0)),
+        meta.file_index().unwrap_or(0),
+    )
 }
 
 /// Whether `path` is, right now, the regular file `st` describes. Opened
 /// with `O_NOFOLLOW` and `O_NONBLOCK`. Ports `isFile` in `src/cli/files.js`.
 fn is_same_file(path: &Path, st: (u64, u64)) -> bool {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path);
+    #[cfg(windows)]
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    let mut oo = OpenOptions::new();
+    oo.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let opened = oo.open(path);
     let Ok(file) = opened else {
         return false;
     };
@@ -98,29 +131,55 @@ pub fn write_file_exclusive(
 ) -> Result<bool, FileError> {
     let shown = path.display().to_string();
     if !force {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|e| {
+        // Windows has no O_NOFOLLOW: refuse a symlink from its metadata.
+        #[cfg(windows)]
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(FileError::Symlink(shown.clone()));
+        }
+        let mut oo = OpenOptions::new();
+        oo.write(true).create_new(true);
+        av_store::platform::open_options_private(&mut oo);
+        // open_options_private sets 0600 on Unix; the caller's mode is the
+        // same for every env file, and Windows applies a DACL instead.
+        let mut file = oo.open(path).map_err(|e| {
+            #[cfg(unix)]
+            {
                 if os_eq(&e, libc::EEXIST) {
-                    FileError::Exists(shown.clone())
+                    return FileError::Exists(shown.clone());
                 } else if os_eq(&e, libc::ELOOP) {
-                    FileError::Symlink(shown.clone())
-                } else {
-                    FileError::Io(e)
+                    return FileError::Symlink(shown.clone());
                 }
-            })?;
+            }
+            #[cfg(windows)]
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return FileError::Exists(shown.clone());
+            }
+            FileError::Io(e)
+        })?;
         write_all_mode(&mut file, text, mode)?;
+        #[cfg(windows)]
+        {
+            let _ = av_store::platform::set_file_private(path);
+        }
         return Ok(false);
     }
 
     let mut replaced = false;
     match std::fs::symlink_metadata(path) {
         Ok(st) => {
-            if !st.file_type().is_file() || st.uid() != euid() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if !st.file_type().is_file() || st.uid() != euid() {
+                    return Err(FileError::NotRegular(format!(
+                        "{shown} is not a regular file you own"
+                    )));
+                }
+            }
+            // Windows: a regular file that is not a symlink; the owner-only
+            // DACL on its directory is the ownership guarantee.
+            #[cfg(windows)]
+            if !st.file_type().is_file() || st.file_type().is_symlink() {
                 return Err(FileError::NotRegular(format!(
                     "{shown} is not a regular file you own"
                 )));
@@ -139,12 +198,10 @@ pub fn write_file_exclusive(
         .unwrap_or(0)
         ^ u64::from(std::process::id()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let tmp = dir.join(format!(".{base}.av-{nonce:08x}"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)?;
+    let mut too = OpenOptions::new();
+    too.write(true).create_new(true);
+    av_store::platform::open_options_private(&mut too);
+    let mut file = too.open(&tmp)?;
     let written = (|| -> Result<(u64, u64), FileError> {
         write_all_mode(&mut file, text, mode)?;
         Ok(dev_ino(&file.metadata()?))
@@ -178,27 +235,45 @@ pub fn write_file_exclusive(
 /// `appendLineExclusive(path, line)` in `src/cli/files.js`.
 pub fn append_line_exclusive(path: &Path, line: &str) -> Result<(), FileError> {
     let shown = path.display().to_string();
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| {
+    #[cfg(windows)]
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(FileError::NotRegular(format!(
+            "{shown} is not a regular file"
+        )));
+    }
+    let mut ao = OpenOptions::new();
+    ao.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ao.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = ao.open(path).map_err(|e| {
+        #[cfg(unix)]
+        {
             if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {
-                FileError::NotRegular(format!("{shown} is not a regular file"))
-            } else {
-                FileError::Io(e)
+                return FileError::NotRegular(format!("{shown} is not a regular file"));
             }
-        })?;
+        }
+        FileError::Io(e)
+    })?;
     if !file.metadata()?.file_type().is_file() {
         return Err(FileError::NotRegular(format!(
             "{shown} is not a regular file"
         )));
     }
-    let mut perms = file.metadata()?.permissions();
-    perms.set_mode(0o600);
-    file.set_permissions(perms)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = file.metadata()?.permissions();
+        perms.set_mode(0o600);
+        file.set_permissions(perms)?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = av_store::platform::set_file_private(path);
+    }
     let text = if line.ends_with('\n') {
         line.to_string()
     } else {

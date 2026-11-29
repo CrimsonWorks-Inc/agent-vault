@@ -1120,17 +1120,14 @@ pub(crate) fn write_anchor_file(path: &Path, key: &Key32, seq: u64, hash: &str) 
 /// A temp file beside `path`, mode 0600, renamed over it.
 pub(crate) fn write_file_0600_atomic(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)?;
+    let mut ao = std::fs::OpenOptions::new();
+    ao.write(true).create_new(true);
+    let mut f = crate::platform::open_options_private(&mut ao).open(&tmp)?;
+    let _ = crate::platform::set_file_private(&tmp);
     f.write_all(bytes)?;
     if durable {
         f.sync_all()?;

@@ -3368,3 +3368,17 @@ file = "src/mcp.rs"
 from = '''        .map_or(0.0, |n| n.min(MAX_WAIT_SECONDS as f64));'''
 to = '''        .map_or(0.0, |n| n);'''
 test = "tests::waiting"
+
+[[mutation]]
+name = "the control pipe accepts a client whose SID is not the enrolled user"
+file = "src/listen.rs"
+from = "                    Ok(sid) if &sid == want || sid == me => {}"
+to = "                    Ok(_sid) => {}"
+test = "windows_tests"
+
+[[mutation]]
+name = "the control pipe is created without refusing a squatter that owns the name first"
+file = "src/listen.rs"
+from = "            .first_pipe_instance(true)"
+to = "            .first_pipe_instance(false)"
+test = "windows_tests"

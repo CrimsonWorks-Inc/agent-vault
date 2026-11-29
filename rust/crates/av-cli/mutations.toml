@@ -180,34 +180,26 @@ test = "bridge_resends_only_the_refused_call"
 [[mutation]]
 name = "the env file writer opens an existing file instead of refusing it"
 file = "src/files.rs"
-from = '''        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)'''
-to = '''        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)'''
+from = '''        let mut oo = OpenOptions::new();
+        oo.write(true).create_new(true);'''
+to = '''        let mut oo = OpenOptions::new();
+        oo.write(true).create(true).truncate(true);'''
 test = "env_file_refuses_an_existing_path"
 
 [[mutation]]
 name = "the env file mode is left to the umask"
 file = "src/files.rs"
-from = '''    perms.set_mode(mode);
-    file.set_permissions(perms)?;'''
-to = "    let _ = perms;"
+from = '''        let mut perms = file.metadata()?.permissions();
+        perms.set_mode(mode);
+        file.set_permissions(perms)?;'''
+to = '''        let _ = file.metadata()?;'''
 test = "write_all_mode_restores_0600_under_umask_0377"
 
 [[mutation]]
 name = "force replaces a symlink or someone else's file"
 file = "src/files.rs"
-from = "            if !st.file_type().is_file() || st.uid() != euid() {"
-to = "            if false && (!st.file_type().is_file() || st.uid() != euid()) {"
+from = "                if !st.file_type().is_file() || st.uid() != euid() {"
+to = "                if false && (!st.file_type().is_file() || st.uid() != euid()) {"
 test = "force_refuses_a_symlink"
 
 [[mutation]]
@@ -231,9 +223,14 @@ test = "a_batch_value_that_is_not_a_placeholder_is_refused"
 [[mutation]]
 name = "an appended file keeps whatever mode it had"
 file = "src/files.rs"
-from = '''    let mut perms = file.metadata()?.permissions();
-    perms.set_mode(0o600);
-    file.set_permissions(perms)?;
+from = '''        let mut perms = file.metadata()?.permissions();
+        perms.set_mode(0o600);
+        file.set_permissions(perms)?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = av_store::platform::set_file_private(path);
+    }
     let text = if line.ends_with'''
 to = '''    let text = if line.ends_with'''
 test = "append_tightens_the_mode_to_0600"
@@ -451,22 +448,15 @@ test = "session_narrow_refuses_uses_before_the_daemon"
 [[mutation]]
 name = "CLI appendLineExclusive opens a planted fifo without O_NONBLOCK and hangs"
 file = "src/files.rs"
-from = '''    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| {
-            if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {'''
-to = '''    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| {
-            if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {'''
+from = '''    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ao.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }'''
+to = '''    {
+        use std::os::unix::fs::OpenOptionsExt;
+        ao.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }'''
 test = "append_refuses_a_fifo_without_hanging"
 
 [[mutation]]
@@ -957,3 +947,10 @@ from = '''            "-p".as_ref(),
 to = '''            "-p".as_ref(),
             "com.apple.quarantine-not".as_ref(),'''
 test = "mac_apps::tests::the_quarantine_mark_is_seen"
+
+[[mutation]]
+name = "the CLI sends to a control pipe whose server is not the daemon"
+file = "src/http_client.rs"
+from = "    if !expected.iter().any(|e| e == &server_sid) {"
+to = "    if false && !expected.iter().any(|e| e == &server_sid) {"
+test = "windows_tests"

@@ -11,6 +11,7 @@
 //! return value before reading any out-parameter. No other code in the crate
 //! may add `unsafe`.
 
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 
 /// The uid and gid of the process on the other end of a Unix socket.
@@ -24,6 +25,7 @@ pub struct PeerCred {
 
 /// Read the peer's credentials from a connected Unix-domain socket:
 /// `getpeereid(2)` on macOS and the BSDs, `SO_PEERCRED` on Linux.
+#[cfg(unix)]
 pub fn peer_cred(socket: &impl AsRawFd) -> std::io::Result<PeerCred> {
     let fd = socket.as_raw_fd();
     #[cfg(any(
@@ -78,6 +80,7 @@ pub fn peer_cred(socket: &impl AsRawFd) -> std::io::Result<PeerCred> {
 
 /// The uid of the current process (`geteuid`), used to refuse running as root
 /// (`process.getuid() === 0` in `bin/agent-vault-daemon.js`).
+#[cfg(unix)]
 pub fn effective_uid() -> u32 {
     // SAFETY: `geteuid` takes no arguments, cannot fail and touches no memory.
     unsafe { libc::geteuid() }
@@ -86,6 +89,7 @@ pub fn effective_uid() -> u32 {
 /// Run `f` with the process umask set to `mask`, then restore it. Used to
 /// bind the control socket so it is never created connectable by others
 /// (`process.umask(0o077)` around `listen` in `Daemon.start()`).
+#[cfg(unix)]
 pub fn with_umask<T>(mask: u32, f: impl FnOnce() -> T) -> T {
     // SAFETY: `umask` takes a mode value, cannot fail and touches no memory.
     let previous = unsafe { libc::umask(mask as libc::mode_t) };
@@ -100,6 +104,7 @@ pub fn with_umask<T>(mask: u32, f: impl FnOnce() -> T) -> T {
 /// which also stops other processes of the same user from attaching. The
 /// service units set the same limit; this covers a daemon started by hand.
 /// The JS set none, so a failure is reported, never fatal.
+#[cfg(unix)]
 pub fn disable_core_dumps() -> std::io::Result<()> {
     let none = libc::rlimit {
         rlim_cur: 0,
@@ -124,6 +129,7 @@ pub fn disable_core_dumps() -> std::io::Result<()> {
 }
 
 /// This process's core-file limit, `(soft, hard)`.
+#[cfg(unix)]
 pub fn core_limit() -> std::io::Result<(u64, u64)> {
     let mut lim = libc::rlimit {
         rlim_cur: 0,
@@ -145,7 +151,7 @@ pub fn dumpable() -> bool {
     unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) != 0 }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -172,5 +178,280 @@ mod tests {
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
         let c = peer_cred(&a).unwrap();
         assert_eq!(c.uid, effective_uid());
+    }
+}
+
+// ---------------------------------------------------------------- Windows
+// The Windows counterpart of the peer-credential check. The control channel
+// is a named pipe, so identity is a SID taken from a process token, never a
+// name the client supplies. All Win32 calls for the daemon live here, the
+// one module in av-daemon where `unsafe` is allowed (docs/windows.md).
+
+/// The default control pipe name when `AV_PIPE` is not set.
+#[cfg(windows)]
+pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\agent-vault";
+
+/// The control pipe name for this process: `AV_PIPE`, else the default.
+#[cfg(windows)]
+pub fn pipe_name() -> String {
+    std::env::var("AV_PIPE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_PIPE_NAME.to_string())
+}
+
+#[cfg(windows)]
+fn sid_of_token(token: windows_sys::Win32::Foundation::HANDLE) -> std::io::Result<String> {
+    // SAFETY: `token` is an open token handle owned by the caller; buffers
+    // are sized by the API and the string SID is freed with LocalFree.
+    unsafe {
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
+        let mut len: u32 = 0;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        if len == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut buf = vec![0u8; len as usize];
+        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+        let mut wide: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut wide) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut n = 0usize;
+        while *wide.add(n) != 0 {
+            n += 1;
+        }
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
+        windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+        Ok(sid)
+    }
+}
+
+/// The user SID of the process with `pid`.
+#[cfg(windows)]
+pub fn process_user_sid(pid: u32) -> std::io::Result<String> {
+    // SAFETY: handles opened here are closed here; the token is only read.
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if proc.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut token = std::ptr::null_mut();
+        let ok = OpenProcessToken(proc, 0x0008, &mut token);
+        if ok == 0 {
+            CloseHandle(proc);
+            return Err(std::io::Error::last_os_error());
+        }
+        let sid = sid_of_token(token);
+        CloseHandle(token);
+        CloseHandle(proc);
+        sid
+    }
+}
+
+/// This process's user SID.
+#[cfg(windows)]
+pub fn current_user_sid() -> std::io::Result<String> {
+    av_store::mlock::winacl::current_user_sid()
+}
+
+/// The `NT SERVICE\agent-vault` virtual account SID.
+#[cfg(windows)]
+pub fn service_user_sid() -> std::io::Result<String> {
+    av_store::mlock::winacl::service_sid("agent-vault")
+}
+
+/// The user SID of the client connected to a pipe server handle.
+#[cfg(windows)]
+pub fn pipe_client_sid(handle: std::os::windows::io::RawHandle) -> std::io::Result<String> {
+    // SAFETY: `handle` is a live named-pipe handle borrowed from the
+    // server stream for the duration of the call.
+    let pid = unsafe {
+        let mut pid: u32 = 0;
+        if windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId(
+            handle as windows_sys::Win32::Foundation::HANDLE,
+            &mut pid,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        pid
+    };
+    process_user_sid(pid)
+}
+
+/// The user SID of the server behind a connected pipe client handle.
+#[cfg(windows)]
+pub fn pipe_server_sid(handle: std::os::windows::io::RawHandle) -> std::io::Result<String> {
+    // SAFETY: as in `pipe_client_sid`, server side.
+    let pid = unsafe {
+        let mut pid: u32 = 0;
+        if windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(
+            handle as windows_sys::Win32::Foundation::HANDLE,
+            &mut pid,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        pid
+    };
+    process_user_sid(pid)
+}
+
+/// A security descriptor for the control pipe, kept alive while the pipe
+/// instance exists. The DACL admits SYSTEM and each SID in `sids` only.
+#[cfg(windows)]
+pub struct PipeSecurity {
+    sd: *mut std::ffi::c_void,
+    dacl: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+impl PipeSecurity {
+    /// Build the descriptor for these SIDs.
+    pub fn new(sids: &[String]) -> std::io::Result<PipeSecurity> {
+        // SAFETY: the descriptor comes from the SDDL converter; the DACL
+        // pointer is read back from it and both live in this struct.
+        unsafe {
+            use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+            use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+            let mut aces = String::from("(A;;GA;;;SY)");
+            for s in sids {
+                aces.push_str(&format!("(A;;GA;;;{s})"));
+            }
+            let sddl: Vec<u16> = format!("D:P{aces}").encode_utf16().chain([0]).collect();
+            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut sd,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut present: i32 = 0;
+            let mut defaulted: i32 = 0;
+            let mut dacl: *mut std::ffi::c_void = std::ptr::null_mut();
+            if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 {
+                windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(PipeSecurity { sd, dacl })
+        }
+    }
+
+    /// The DACL pointer for `SECURITY_ATTRIBUTES`.
+    pub fn dacl_ptr(&self) -> *mut std::ffi::c_void {
+        self.dacl
+    }
+
+    /// A `SECURITY_ATTRIBUTES` pointing at this descriptor's DACL through a
+    /// fresh descriptor copy owned by the caller of the pipe create. Tokio
+    /// copies the attributes when it creates the pipe, so the returned
+    /// struct only needs to outlive that call.
+    pub fn security_attributes(&self) -> windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+        windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>()
+                as u32,
+            lpSecurityDescriptor: self.sd,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        // SAFETY: `sd` came from the SDDL converter in `new`.
+        unsafe {
+            windows_sys::Win32::System::Memory::LocalFree(self.sd.cast());
+        }
+    }
+}
+
+/// 0 when this process runs with an elevated administrator token, else 1.
+/// The Windows counterpart of `effective_uid` for the root refusal only.
+#[cfg(windows)]
+pub fn effective_uid() -> u32 {
+    // SAFETY: handles opened here are closed here; the elevation struct is
+    // sized by the API call itself.
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+            return 1;
+        }
+        let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elev as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        if ok != 0 && elev.TokenIsElevated != 0 {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+/// No umask exists on Windows; the pipe DACL does this job. Runs `f`.
+#[cfg(windows)]
+pub fn with_umask<T>(_mask: u32, f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+/// Best-effort crash hygiene: no error dialogs and no crash dump offering
+/// for the daemon process. `SetErrorMode` covers the process; Windows
+/// Error Reporting exclusions need a registry step the installer owns.
+#[cfg(windows)]
+pub fn disable_core_dumps() -> std::io::Result<()> {
+    // SAFETY: SetErrorMode takes plain flags and returns the old mode.
+    unsafe {
+        windows_sys::Win32::System::Threading::SetErrorMode(0x0001 | 0x0002 | 0x8000);
+    }
+    Ok(())
+}
+
+/// A pipe handle's client identity is its process's user SID: there is no
+/// gid on Windows, so this keeps the Unix return shape unused there.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipePeer {
+    /// The client's user SID string.
+    pub sid: String,
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn the_current_process_reports_its_own_sid() {
+        let sid = current_user_sid().unwrap();
+        assert!(sid.starts_with("S-1-"), "{sid}");
+        assert_eq!(process_user_sid(std::process::id()).unwrap(), sid);
+    }
+
+    #[test]
+    fn a_pipe_security_descriptor_builds_for_one_sid() {
+        let sid = current_user_sid().unwrap();
+        let sec = PipeSecurity::new(&[sid]).unwrap();
+        assert!(!sec.dacl_ptr().is_null());
     }
 }

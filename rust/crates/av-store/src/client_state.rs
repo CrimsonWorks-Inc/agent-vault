@@ -90,7 +90,16 @@ pub fn state_dir() -> PathBuf {
     match std::env::var_os("AGENT_VAULT_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => {
+            // Windows: the dev state lives beside the dev vault in
+            // %LOCALAPPDATA%\agent-vault (docs/windows.md).
+            #[cfg(windows)]
+            {
+                if let Some(base) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+                    return PathBuf::from(base).join("agent-vault");
+                }
+            }
             let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from)
                 .unwrap_or_default();
             home.join(DEFAULT_STATE_DIR)
@@ -227,14 +236,10 @@ pub fn save_state(patch: &ClientState, path: &Path) -> Result<()> {
 /// `writeFileExclusive(path, text, { force: true })` in `src/cli/files.js`.
 fn write_state(state: &Map<String, Value>, path: &Path) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     if !dir.exists() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        crate::platform::create_dir_private(dir)?;
     }
     let text = serde_json::to_string_pretty(&Value::Object(state.clone()))?;
     let mut suffix = [0u8; 4];
@@ -244,21 +249,16 @@ fn write_state(state: &Map<String, Value>, path: &Path) -> Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| STATE_FILE.to_string());
     let tmp = dir.join(format!(".{name}.av-{}", crate::crypto::hex(&suffix)));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&tmp)?;
-    let mine = f.metadata()?.uid();
+    let mut fopts = std::fs::OpenOptions::new();
+    fopts.write(true).create_new(true);
+    let mut f = crate::platform::open_options_private(&mut fopts).open(&tmp)?;
+    let _ = crate::platform::set_file_private(&tmp);
     let done = (|| -> std::io::Result<()> {
-        if let Ok(st) = std::fs::symlink_metadata(path) {
-            if !st.file_type().is_file() || st.uid() != mine {
-                return Err(std::io::Error::other(format!(
-                    "{} is not a regular file you own",
-                    path.display()
-                )));
-            }
+        if std::fs::symlink_metadata(path).is_ok() && !crate::platform::handle_owns(&f, path) {
+            return Err(std::io::Error::other(format!(
+                "{} is not a regular file you own",
+                path.display()
+            )));
         }
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
@@ -396,14 +396,18 @@ mod tests {
         let s = load_state(&p);
         assert_eq!(s.gateway_port, Some(9000));
         assert_eq!(s.token.as_deref(), Some(TOKEN));
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         // No temp file left behind.
         let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().collect();
         assert_eq!(left.len(), 1);
     }
 
+    #[cfg(unix)] // Creating symlinks on Windows needs a privilege CI lacks.
     #[test]
     fn a_symlinked_state_file_is_replaced_not_followed() {
         let (d, p) = tmp();

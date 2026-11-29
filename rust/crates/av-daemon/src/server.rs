@@ -702,6 +702,15 @@ pub struct DaemonOptions {
     pub socket_group: Option<String>,
     /// The enrolled user's uid.
     pub enrolled_uid: Option<u32>,
+    /// Windows: the control pipe name (`AV_PIPE` or the default).
+    #[cfg(windows)]
+    pub pipe_name: Option<String>,
+    /// Windows: the enrolled user's SID (counterpart of `enrolled_uid`).
+    #[cfg(windows)]
+    pub enrolled_sid: Option<String>,
+    /// Windows: every SID the pipe DACL admits (service, enrolled user).
+    #[cfg(windows)]
+    pub pipe_sids: Vec<String>,
     /// The trusted UI port.
     pub ui_port: u16,
     /// Extra trusted UI origins.
@@ -723,6 +732,12 @@ impl Default for DaemonOptions {
             host: "127.0.0.1".into(),
             socket_group: None,
             enrolled_uid: None,
+            #[cfg(windows)]
+            pipe_name: None,
+            #[cfg(windows)]
+            enrolled_sid: None,
+            #[cfg(windows)]
+            pipe_sids: Vec::new(),
             ui_port: DEFAULT_UI_PORT,
             ui_origins: Vec::new(),
             pipeline: PipelineOptions::default(),
@@ -885,6 +900,7 @@ impl Daemon {
                 ),
             }
         }
+        #[cfg(unix)]
         if let Some(sock) = self.opts.socket_path.clone() {
             let limit = if cfg!(target_os = "macos") { 104 } else { 108 };
             let len = sock.as_os_str().len();
@@ -908,6 +924,42 @@ impl Daemon {
                 let me = me.clone();
                 async move { me.on_control(req).await }
             }));
+        }
+        #[cfg(windows)]
+        {
+            let name = self
+                .opts
+                .pipe_name
+                .clone()
+                .unwrap_or_else(crate::peercred::pipe_name);
+            let mut sids = self.opts.pipe_sids.clone();
+            if let Ok(me) = crate::peercred::current_user_sid() {
+                if !sids.contains(&me) {
+                    sids.push(me);
+                }
+            }
+            if let Some(e) = &self.opts.enrolled_sid {
+                if !sids.contains(e) {
+                    sids.push(e.clone());
+                }
+            }
+            match crate::listen::bind_pipe(&name, &sids) {
+                Ok(first) => {
+                    let me2 = self.clone();
+                    let enrolled = self.opts.enrolled_sid.clone();
+                    self.spawn_loop(crate::listen::serve_pipe(
+                        first,
+                        name,
+                        sids,
+                        enrolled,
+                        move |req| {
+                            let me2 = me2.clone();
+                            async move { me2.on_control(req).await }
+                        },
+                    ));
+                }
+                Err(e) => return Err(e),
+            }
         }
         let entries = self
             .shared
@@ -1010,6 +1062,7 @@ impl Daemon {
             let _ = b.stop.send(true);
             b.task.abort();
         }
+        #[cfg(unix)]
         if let Some(p) = &self.opts.socket_path {
             let _ = std::fs::remove_file(p);
         }

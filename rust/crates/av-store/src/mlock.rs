@@ -17,6 +17,7 @@ use zeroize::Zeroize;
 /// Lock `len` bytes at `ptr`-backed `buf` into RAM so they are never swapped.
 /// Returns `false` when the OS refuses (e.g. `RLIMIT_MEMLOCK`); callers keep
 /// going and log once. No JS source: new in the Rust port.
+#[cfg(unix)]
 pub fn lock(buf: &mut [u8]) -> bool {
     if buf.is_empty() {
         return true;
@@ -28,8 +29,28 @@ pub fn lock(buf: &mut [u8]) -> bool {
     rc == 0
 }
 
+/// Windows counterpart of `mlock`: `VirtualLock`. Same guarantee and same
+/// refusal behaviour (best effort, logged once by the caller).
+#[cfg(windows)]
+pub fn lock(buf: &mut [u8]) -> bool {
+    if buf.is_empty() {
+        return true;
+    }
+    // SAFETY: `buf` is a live, exclusively borrowed slice, so the pointer and
+    // length describe valid memory for the whole call. VirtualLock only
+    // changes the paging of the pages that contain it.
+    let rc = unsafe {
+        windows_sys::Win32::System::Memory::VirtualLock(
+            buf.as_mut_ptr().cast::<std::ffi::c_void>(),
+            buf.len(),
+        )
+    };
+    rc != 0
+}
+
 /// Undo [`lock`] after the buffer has been zeroized. No JS source: new in the
 /// Rust port.
+#[cfg(unix)]
 pub fn unlock(buf: &mut [u8]) {
     if buf.is_empty() {
         return;
@@ -38,6 +59,321 @@ pub fn unlock(buf: &mut [u8]) {
     // paging state of its pages. Failure (pages that were never locked) is
     // harmless and ignored.
     let _ = unsafe { libc::munlock(buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
+}
+
+/// Windows counterpart of `munlock`: `VirtualUnlock`.
+#[cfg(windows)]
+pub fn unlock(buf: &mut [u8]) {
+    if buf.is_empty() {
+        return;
+    }
+    // SAFETY: as in `lock`: a live slice, and VirtualUnlock touches only the
+    // paging state of its pages. Failure is harmless and ignored.
+    let _ = unsafe {
+        windows_sys::Win32::System::Memory::VirtualUnlock(
+            buf.as_mut_ptr().cast::<std::ffi::c_void>(),
+            buf.len(),
+        )
+    };
+}
+
+/// Windows file and directory protection: the counterpart of mode 0600/0700.
+/// Every Win32 call for this lives in this module, the one place in av-store
+/// where `unsafe` is allowed; callers outside it stay safe code.
+#[cfg(windows)]
+pub mod winacl {
+    use std::path::Path;
+
+    /// The current process user's SID in string form (`S-1-5-21-...`).
+    pub fn current_user_sid() -> std::io::Result<String> {
+        // SAFETY: the token handle comes from this process and is closed
+        // before return; every buffer is sized by the API itself.
+        unsafe {
+            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+            use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut len: u32 = 0;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+            let mut buf = vec![0u8; len as usize];
+            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+            if ok == 0 {
+                CloseHandle(token);
+                return Err(std::io::Error::last_os_error());
+            }
+            let user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+            let mut wide: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut wide) == 0 {
+                CloseHandle(token);
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut n = 0usize;
+            while *wide.add(n) != 0 {
+                n += 1;
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
+            windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+            CloseHandle(token);
+            Ok(sid)
+        }
+    }
+
+    /// The virtual service account SID for `NT SERVICE\<name>`.
+    pub fn service_sid(name: &str) -> std::io::Result<String> {
+        // SAFETY: `account` outlives the call; the SID buffer is sized by the
+        // API itself and freed with LocalFree through the conversion helper.
+        unsafe {
+            use windows_sys::Win32::Foundation::GetLastError;
+            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+            use windows_sys::Win32::Security::LookupAccountNameW;
+            let account: Vec<u16> = format!("NT SERVICE\\{name}")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut sid_len: u32 = 0;
+            let mut dom_len: u32 = 0;
+            let mut use_: i32 = 0;
+            LookupAccountNameW(
+                std::ptr::null(),
+                account.as_ptr(),
+                std::ptr::null_mut(),
+                &mut sid_len,
+                std::ptr::null_mut(),
+                &mut dom_len,
+                &mut use_,
+            );
+            if sid_len == 0 {
+                return Err(std::io::Error::from_raw_os_error(GetLastError() as i32));
+            }
+            let mut sid = vec![0u8; sid_len as usize];
+            let mut dom = vec![0u16; dom_len.max(1) as usize];
+            if LookupAccountNameW(
+                std::ptr::null(),
+                account.as_ptr(),
+                sid.as_mut_ptr().cast(),
+                &mut sid_len,
+                dom.as_mut_ptr(),
+                &mut dom_len,
+                &mut use_,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut wide: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &mut wide) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut n = 0usize;
+            while *wide.add(n) != 0 {
+                n += 1;
+            }
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
+            windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+            Ok(out)
+        }
+    }
+
+    /// The SID for any account name (`alice`, `NT SERVICE\\x`, a domain
+    /// account), in string form.
+    pub fn sid_for_account(account_name: &str) -> std::io::Result<String> {
+        // SAFETY: as in `service_sid`; the name outlives both calls.
+        unsafe {
+            use windows_sys::Win32::Foundation::GetLastError;
+            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+            use windows_sys::Win32::Security::LookupAccountNameW;
+            let account: Vec<u16> = account_name.encode_utf16().chain([0]).collect();
+            let mut sid_len: u32 = 0;
+            let mut dom_len: u32 = 0;
+            let mut use_: i32 = 0;
+            LookupAccountNameW(
+                std::ptr::null(),
+                account.as_ptr(),
+                std::ptr::null_mut(),
+                &mut sid_len,
+                std::ptr::null_mut(),
+                &mut dom_len,
+                &mut use_,
+            );
+            if sid_len == 0 {
+                return Err(std::io::Error::from_raw_os_error(GetLastError() as i32));
+            }
+            let mut sid = vec![0u8; sid_len as usize];
+            let mut dom = vec![0u16; dom_len.max(1) as usize];
+            if LookupAccountNameW(
+                std::ptr::null(),
+                account.as_ptr(),
+                sid.as_mut_ptr().cast(),
+                &mut sid_len,
+                dom.as_mut_ptr(),
+                &mut dom_len,
+                &mut use_,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut wide: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &mut wide) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut n = 0usize;
+            while *wide.add(n) != 0 {
+                n += 1;
+            }
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
+            windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+            Ok(out)
+        }
+    }
+
+    /// Set a protected DACL on `path` admitting full access for SYSTEM and
+    /// for each SID in `sids`, and nobody else. The Windows counterpart of
+    /// mode 0600/0700 and of the system vault's 0700 owned by the daemon
+    /// user (docs/windows.md).
+    pub fn protect_path(path: &Path, sids: &[String]) -> std::io::Result<()> {
+        // SAFETY: the descriptor comes from the SDDL converter and is freed
+        // with LocalFree; `name` outlives the SetNamedSecurityInfoW call.
+        unsafe {
+            use windows_sys::Win32::Foundation::GetLastError;
+            use windows_sys::Win32::Security::Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+                SE_FILE_OBJECT,
+            };
+            use windows_sys::Win32::Security::{
+                DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            };
+            let mut aces = String::from("(A;;FA;;;SY)");
+            for s in sids {
+                aces.push_str(&format!("(A;;FA;;;{s})"));
+            }
+            let sddl: Vec<u16> = format!("D:P{aces}").encode_utf16().chain([0]).collect();
+            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut sd,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The DACL is the first field a security descriptor exposes
+            // through GetSecurityDescriptorDacl; SetNamedSecurityInfoW wants
+            // the descriptor itself via its SE_OBJECT_TYPE form, so pass the
+            // descriptor as the DACL source by reading it back.
+            let mut present: i32 = 0;
+            let mut defaulted: i32 = 0;
+            let mut dacl: *mut std::ffi::c_void = std::ptr::null_mut();
+            let grc = windows_sys::Win32::Security::GetSecurityDescriptorDacl(
+                sd,
+                &mut present,
+                &mut dacl,
+                &mut defaulted,
+            );
+            if grc == 0 {
+                windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+                return Err(std::io::Error::last_os_error());
+            }
+            let name: Vec<u16> = path
+                .as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let rc = SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl.cast(),
+                std::ptr::null_mut(),
+            );
+            windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+            if rc != 0 {
+                return Err(std::io::Error::from_raw_os_error(if rc == 0 {
+                    GetLastError() as i32
+                } else {
+                    rc as i32
+                }));
+            }
+            Ok(())
+        }
+    }
+
+    /// Owner-only protection: SYSTEM plus the current user. The dev install
+    /// counterpart of 0600/0700.
+    pub fn protect_owner_only(path: &Path) -> std::io::Result<()> {
+        let me = current_user_sid()?;
+        protect_path(path, &[me])
+    }
+
+    /// Whether `path`'s DACL admits `sid` (a test and audit helper).
+    pub fn dacl_admits(path: &Path, sid: &str) -> std::io::Result<bool> {
+        // SAFETY: the descriptor is allocated by the API and freed with
+        // LocalFree; ACEs are walked by their own size fields only.
+        unsafe {
+            use windows_sys::Win32::Security::Authorization::{
+                ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+            };
+            use windows_sys::Win32::Security::{
+                GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
+            };
+            let name: Vec<u16> = path
+                .as_os_str()
+                .to_string_lossy()
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
+            if GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let count = (*dacl).AceCount;
+            let mut found = false;
+            for i in 0..count {
+                let mut ace: *mut std::ffi::c_void = std::ptr::null_mut();
+                if GetAce(dacl, i as u32, &mut ace) == 0 {
+                    continue;
+                }
+                let a = &*(ace.cast::<ACCESS_ALLOWED_ACE>());
+                if a.Header.AceType != 0 {
+                    continue;
+                }
+                let mut wide: *mut u16 = std::ptr::null_mut();
+                if ConvertSidToStringSidW((&a.SidStart as *const u32).cast_mut().cast(), &mut wide)
+                    == 0
+                {
+                    continue;
+                }
+                let mut n = 0usize;
+                while *wide.add(n) != 0 {
+                    n += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
+                windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+                if s == sid {
+                    found = true;
+                }
+            }
+            windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+            Ok(found)
+        }
+    }
 }
 
 /// Set once the first `mlock` refusal has been logged.
@@ -139,5 +475,27 @@ mod tests {
         assert_eq!(l.expose(), &[0x5a; 32]);
         assert_eq!(l.key().expose(), &[0x5a; 32]);
         assert!(!format!("{l:?}").contains("5a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_lock_locks_and_unlocks_a_buffer() {
+        let mut b = vec![0u8; 64];
+        assert!(lock(&mut b), "VirtualLock refused a small buffer");
+        unlock(&mut b);
+        assert!(lock(&mut []));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_owner_only_dacl_admits_the_owner_and_refuses_another_sid() {
+        let dir = std::env::temp_dir().join(format!("av-dacl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        super::winacl::protect_owner_only(&dir).unwrap();
+        let me = super::winacl::current_user_sid().unwrap();
+        assert!(super::winacl::dacl_admits(&dir, &me).unwrap());
+        // A well-known SID that is not the owner must not be admitted.
+        assert!(!super::winacl::dacl_admits(&dir, "S-1-5-32-545").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

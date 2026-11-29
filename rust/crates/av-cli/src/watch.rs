@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 use av_core::errors::Exit;
@@ -128,8 +129,41 @@ fn fail(message: impl Into<String>, exit: Exit) -> CliError {
     }
 }
 
-async fn http_get_stream(path: &PathBuf) -> std::io::Result<UnixStream> {
+/// The control stream: a Unix socket on Unix, the named pipe on Windows.
+/// Both carry the same HTTP, so the rest of watch does not care.
+#[cfg(unix)]
+type ControlStream = UnixStream;
+
+/// Windows control stream.
+#[cfg(windows)]
+type ControlStream = tokio::net::windows::named_pipe::NamedPipeClientStream;
+
+async fn http_get_stream(path: &PathBuf) -> std::io::Result<ControlStream> {
+    #[cfg(unix)]
     let mut stream = UnixStream::connect(path).await?;
+    #[cfg(windows)]
+    let mut stream = {
+        use std::os::windows::io::AsRawHandle;
+        let name = crate::pipe_name();
+        let s = tokio::net::windows::named_pipe::ClientOptions::new().open(&name)?;
+        // The server behind the pipe must be the daemon before the stream
+        // request (which can carry approvals) is sent.
+        let sid = av_daemon::peercred::pipe_server_sid(s.as_raw_handle())
+            .map_err(std::io::Error::other)?;
+        let want = if crate::system_installed() {
+            av_daemon::peercred::service_user_sid().map_err(std::io::Error::other)?
+        } else {
+            av_daemon::peercred::current_user_sid().map_err(std::io::Error::other)?
+        };
+        if sid != want {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the process behind the control pipe is not the agent-vault daemon",
+            ));
+        }
+        let _ = path;
+        s
+    };
     let req = b"GET /v1/pending/stream HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n";
     stream.write_all(req).await?;
     stream.flush().await?;

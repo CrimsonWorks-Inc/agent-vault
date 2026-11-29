@@ -1207,3 +1207,10 @@ from = '''INSERT INTO vmk_wraps_3 (class, salt, kdf, sealed, credential_id, crea
 '''
 to = ''''''
 test = "db::tests::version_3_makes_room_for_the_companion_unlock_and_keeps_every_wrap"
+
+[[mutation]]
+name = "the vault DACL admits the built-in Users group as well as the owner"
+file = "src/mlock.rs"
+from = '            let mut aces = String::from("(A;;FA;;;SY)");'
+to = '            let mut aces = String::from("(A;;FA;;;SY)(A;;FA;;;BU)");'
+test = "an_owner_only_dacl_admits_the_owner_and_refuses_another_sid"

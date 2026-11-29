@@ -20,6 +20,7 @@ pub mod migrate;
 pub mod mlock;
 pub mod model;
 pub mod pending;
+pub mod platform;
 mod rows;
 pub mod schema;
 mod util;

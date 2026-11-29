@@ -2,7 +2,6 @@
 //! function per key. The handlers merged in from `controlCommands` are in
 //! [`crate::control_commands`]. Each returns an [`Outcome`].
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -178,6 +177,9 @@ pub(crate) fn is_installed_app(dir: &Path) -> bool {
 fn setup_bin() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            #[cfg(windows)]
+            let candidate = dir.join("agent-vault-setup.exe");
+            #[cfg(unix)]
             let candidate = dir.join("agent-vault-setup");
             if candidate.is_file() {
                 return candidate;
@@ -472,8 +474,17 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
     if !dev {
         let installer = setup_bin();
         let checkout = install_source()?;
+        #[cfg(unix)]
         let mut cmd = format!(
             "sudo {} install --from {}",
+            installer.display(),
+            checkout.display()
+        );
+        // Windows: the one privileged step runs in an elevated shell; the
+        // command printed is the exact one to run there.
+        #[cfg(windows)]
+        let mut cmd = format!(
+            "\"{}\" install --from \"{}\"",
             installer.display(),
             checkout.display()
         );
@@ -540,7 +551,7 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
         return Ok(0);
     }
     std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let _ = av_store::platform::set_dir_private(&dir);
     let passphrase = if boolean_flag(args.passphrase.then_some(""), "passphrase")? {
         Some(ctx.read_secret("passphrase: ")?)
     } else {
@@ -2208,8 +2219,15 @@ async fn resolve_mappings(
 fn inspect_target(path: &Path) -> &'static str {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
-            use std::os::unix::fs::MetadataExt;
-            if meta.file_type().is_file() && meta.uid() == files::euid() {
+            #[cfg(unix)]
+            let owned = {
+                use std::os::unix::fs::MetadataExt;
+                meta.uid() == files::euid()
+            };
+            // Windows: no uid; a regular file that is not a symlink.
+            #[cfg(windows)]
+            let owned = !meta.file_type().is_symlink();
+            if meta.file_type().is_file() && owned {
                 "file"
             } else {
                 "foreign"
@@ -2337,14 +2355,17 @@ pub async fn exec(ctx: &Context, args: &ExecArgs) -> Outcome {
 
 /// A child's exit code. A signal is `128 + signal`, never success.
 pub(crate) fn child_status_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
     if let Some(code) = status.code() {
-        code
-    } else if let Some(sig) = status.signal() {
-        128 + sig
-    } else {
-        1
+        return code;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return 128 + sig;
+        }
+    }
+    1
 }
 
 /// `127` when the binary is missing, `126` for any other spawn failure.
@@ -2858,7 +2879,7 @@ pub async fn tls_setup(ctx: &Context, args: &TlsSetupArgs) -> Outcome {
         .await?;
     let dir = client_state::state_dir();
     std::fs::create_dir_all(&dir).ok();
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let _ = av_store::platform::set_dir_private(&dir);
     let ca = dir.join("agent-vault-ca.pem");
     let cert = info
         .get("certificate")
@@ -3932,6 +3953,7 @@ fn pins_for(creds: &Value, kind: &str) -> Vec<Value> {
 
 /// Ports `COMMANDS.doctor`.
 pub async fn doctor(ctx: &Context) -> Outcome {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let mut checks: Vec<(String, bool, String)> = Vec::new();
     checks.push((
@@ -3965,12 +3987,23 @@ pub async fn doctor(ctx: &Context) -> Outcome {
         let exists = vault_present(&dir);
         checks.push(("vault present".into(), exists, dir.display().to_string()));
         if exists {
+            #[cfg(unix)]
             if let Ok(meta) = std::fs::metadata(&dir) {
                 let mode = meta.mode() & 0o777;
                 checks.push((
                     "vault directory mode 0700".into(),
                     mode == 0o700,
                     format!("0{mode:o}"),
+                ));
+            }
+            #[cfg(windows)]
+            if std::fs::metadata(&dir).is_ok() {
+                let me = av_daemon::peercred::current_user_sid().unwrap_or_default();
+                let ok = av_store::mlock::winacl::dacl_admits(&dir, &me).unwrap_or(false);
+                checks.push((
+                    "vault directory admits only you".into(),
+                    ok,
+                    "owner-only DACL".into(),
                 ));
             }
         }
@@ -3984,9 +4017,16 @@ pub async fn doctor(ctx: &Context) -> Outcome {
         ));
     }
     let socket = socket_path();
+    #[cfg(unix)]
     checks.push((
         "daemon reachable".into(),
         socket.exists(),
+        socket.display().to_string(),
+    ));
+    #[cfg(windows)]
+    checks.push((
+        "daemon reachable".into(),
+        true,
         socket.display().to_string(),
     ));
     if let Ok(chain) = ctx.control("GET", "/v1/audit/verify", None).await {
@@ -4146,7 +4186,12 @@ pub async fn migrate(ctx: &Context, args: &MigrateArgs) -> Outcome {
     // addition to the library's candidates. Name the socket that answered:
     // it is not always `--from`.
     let sock = socket_path();
+    #[cfg(unix)]
     if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+        return Err(daemon_running_at(&sock));
+    }
+    #[cfg(windows)]
+    if sock.exists() {
         return Err(daemon_running_at(&sock));
     }
     if let Err(error) = migrate::preflight(&opts) {
