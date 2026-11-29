@@ -2142,9 +2142,13 @@ fn win_require_elevated(ctx: &Ctx) -> Result<(), Die> {
     Err(Die::new(
         "this must run in an elevated shell.",
         format!(
-            "open an elevated terminal and run: \"{}\" {}",
-            exe.display(),
-            ctx.args.join(" ")
+            "open an elevated PowerShell and run: & '{}' system-setup {}",
+            exe.display().to_string().replace('\'', "''"),
+            ctx.args
+                .iter()
+                .map(|arg| format!("'{}'", arg.replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
     ))
 }
@@ -2208,76 +2212,99 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
         .or_else(|| std::env::var("USERNAME").ok())
         .unwrap_or_else(|| "user".into());
     let port = service_port(value(&ctx.args, "port"))?;
+    let daemon_exe = bin_dir.join("agent-vault-daemon.exe");
+    let binpath = format!("\"{}\" --service", daemon_exe.display());
+    let data_root = vault
+        .parent()
+        .ok_or_else(|| Die::msg("invalid system vault path"))?;
     if ctx.dry {
-        say(&format!("would install into {}", bin_dir.display()));
-        say(&format!("would create the vault at {}", vault.display()));
-        say("would register the service agent-vault as NT SERVICE\\agent-vault");
-        say(&format!("would enrol {enrolled_name} on the control pipe"));
+        say(&format!(
+            "would create {} owned by Administrators and grant users read/execute",
+            root.display()
+        ));
+        say(&format!(
+            "would copy agent-vault.exe and agent-vault-daemon.exe into {}",
+            bin_dir.display()
+        ));
+        say(&format!(
+            "would register and start agent-vault as NT SERVICE\\agent-vault: {binpath}"
+        ));
+        say(&format!(
+            "would secure {} and create {} accessible only to the service and SYSTEM",
+            data_root.display(),
+            vault.display()
+        ));
+        say(&format!("would configure the service registry with vault path, port {port}, and the SID for {enrolled_name}"));
+        say(&format!("would write {}", state_path().display()));
         return Ok(());
     }
     let src = win_source_bin_dir(ctx)?;
-    std::fs::create_dir_all(&bin_dir)?;
-    for name in [
-        "agent-vault.exe",
-        "agent-vault-daemon.exe",
-        "agent-vault-setup.exe",
-    ] {
+    let enrolled_sid = av_store::mlock::winacl::sid_for_account(&enrolled_name)
+        .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
+    // Refuse existing directories instead of trusting their owners, ACLs, or
+    // reparse points. ProgramData permits ordinary users to create folders.
+    if std::fs::symlink_metadata(data_root).is_ok() || std::fs::symlink_metadata(&root).is_ok() {
+        return Err(Die::msg("the install or data directory already exists; inspect it as an administrator before installing"));
+    }
+
+    use av_store::mlock::winacl::{create_secured_dir, service_sid};
+    create_secured_dir(
+        &root,
+        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
+    )?;
+    std::fs::create_dir(&bin_dir)?;
+    for name in ["agent-vault.exe", "agent-vault-daemon.exe"] {
         let from = src.join(name);
-        if from.is_file() {
-            std::fs::copy(&from, bin_dir.join(name))?;
+        if !std::fs::symlink_metadata(&from)?.is_file() {
+            return Err(Die::msg(format!(
+                "expected a regular binary at {}",
+                from.display()
+            )));
         }
+        std::fs::copy(from, bin_dir.join(name))?;
     }
     step(
         ctx,
         &format!("installed the binaries in {}", bin_dir.display()),
     );
-    let daemon_exe = bin_dir.join("agent-vault-daemon.exe");
-    let binpath = format!("\"{}\" --service", daemon_exe.display());
-    // A reinstall keeps the service; create only when it is missing.
-    if win_sc(ctx, &["query", "agent-vault"]).is_err() {
-        win_sc(
-            ctx,
-            &[
-                "create",
-                "agent-vault",
-                &format!("binPath= {binpath}"),
-                "start= auto",
-                "obj= NT SERVICE\\agent-vault",
-                "DisplayName= agent-vault",
-            ],
-        )?;
-    } else {
-        win_sc(
-            ctx,
-            &[
-                "config",
-                "agent-vault",
-                &format!("binPath= {binpath}"),
-                "start= auto",
-                "obj= NT SERVICE\\agent-vault",
-            ],
-        )?;
-    }
-    step(
+
+    win_sc(
         ctx,
-        "registered the service agent-vault (NT SERVICE\\agent-vault)",
-    );
-    let enrolled_sid = av_store::mlock::winacl::sid_for_account(&enrolled_name)
-        .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
-    let service_sid = av_store::mlock::winacl::service_sid("agent-vault")
+        &[
+            "create",
+            "agent-vault",
+            "binPath=",
+            &binpath,
+            "start=",
+            "auto",
+            "obj=",
+            r"NT SERVICE\agent-vault",
+            "DisplayName=",
+            "agent-vault",
+        ],
+    )?;
+    let service_sid = service_sid("agent-vault")
         .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
-    std::fs::create_dir_all(&vault)?;
-    av_store::mlock::winacl::protect_path(&vault, &[service_sid])
-        .map_err(|e| Die::msg(format!("cannot protect the vault directory: {e}")))?;
+    create_secured_dir(
+        data_root,
+        &format!("O:BAD:P(A;OICI;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{service_sid})"),
+    )?;
+    create_secured_dir(
+        &vault,
+        &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})"),
+    )?;
     step(
         ctx,
-        &format!("created {} for the service account only", vault.display()),
+        &format!(
+            "created {} for the service account and SYSTEM",
+            vault.display()
+        ),
     );
     // The service's environment lives with its SCM key, as a launchd plist
     // or a systemd unit carries it on Unix.
     let reg_bin = resolve_bin("reg").map_err(Die::msg)?;
     let env_value = format!(
-        "AV_VAULT_DIR={}\0AV_ENROLLED_SID={}\0AV_PORT={}\0",
+        "AV_VAULT_DIR={}\\0AV_ENROLLED_SID={}\\0AV_PORT={}",
         vault.display(),
         enrolled_sid,
         port
@@ -2299,15 +2326,14 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     if !st.success() {
         return Err(Die::msg("reg add for the service environment failed"));
     }
-    let state = format!(
-        "{{\"version\": \"{}\", \"enrolled_user\": \"{}\", \"enrolled_sid\": \"{}\"}}",
-        env!("CARGO_PKG_VERSION"),
-        enrolled_name,
-        enrolled_sid
-    );
-    std::fs::write(state_path(), state)?;
+    let state = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "enrolled_user": enrolled_name,
+        "enrolled_sid": enrolled_sid,
+    });
+    std::fs::write(state_path(), state.to_string())?;
     step(ctx, &format!("enrolled {enrolled_name}"));
-    let _ = win_sc(ctx, &["start", "agent-vault"]);
+    win_sc(ctx, &["start", "agent-vault"])?;
     step(ctx, "started the service");
     Ok(())
 }

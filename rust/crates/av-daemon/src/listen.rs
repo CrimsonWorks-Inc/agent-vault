@@ -19,6 +19,7 @@ use crate::pipeline::ListenerInfo;
 use crate::server::{
     is_loopback_host, parse_address, parse_allow_cidr, Bound, Daemon, Incoming, MAX_BODY,
 };
+#[cfg(unix)] // Unix socket ownership failures are audited here.
 use crate::state::VaultRef;
 
 async fn incoming(req: hyper::Request<hyper::body::Incoming>) -> Result<Incoming, Box<Resp>> {
@@ -300,11 +301,8 @@ pub fn bind_pipe(
     crate::peercred::create_pipe(name, sids, true)
 }
 
-/// Serve the control API over the named pipe. The client of each instance
-/// is identified from its process token; with an enrolled SID, a client
-/// that is not this process's user or the enrolled user is refused before
-/// a byte is read. This is the Windows counterpart of the uid check in
-/// `serve_unix`, and speaks the same HTTP as the Unix socket.
+/// Serve the control API over the named pipe. The client token must match
+/// the enrolled SID before HTTP parsing or handler dispatch.
 #[cfg(windows)]
 pub fn serve_pipe<F, Fut>(
     first: tokio::net::windows::named_pipe::NamedPipeServer,
@@ -317,7 +315,7 @@ where
     F: Fn(Incoming) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Resp> + Send + 'static,
 {
-    use std::os::windows::io::AsRawHandle;
+    use tokio::io::AsyncReadExt;
     async move {
         let mut server = first;
         loop {
@@ -329,15 +327,33 @@ where
                 continue;
             }
             let next = crate::peercred::create_pipe(&name, &allowed_sids, false);
-            let connected = server;
+            let mut connected = server;
             let Ok(next) = next else { return };
             server = next;
-            if crate::peercred::pipe_client_sid(connected.as_raw_handle())
-                .map_or(true, |sid| sid != enrolled)
-            {
-                continue;
-            }
-            tokio::spawn(serve_conn(connected, handler.clone()));
+            let enrolled = enrolled.clone();
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                // Windows binds impersonation to the last pipe read. Keep this
+                // byte out of HTTP parsing until the client token is checked.
+                let mut prefix = [0u8; 1];
+                if !matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        connected.read_exact(&mut prefix),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                ) || !matches!(crate::peercred::pipe_client_sid(&connected), Ok(sid) if sid == enrolled)
+                {
+                    return;
+                }
+                let (read, write) = tokio::io::split(connected);
+                serve_conn(
+                    tokio::io::join(std::io::Cursor::new(prefix).chain(read), write),
+                    handler,
+                )
+                .await;
+            });
         }
     }
 }
@@ -816,5 +832,40 @@ mod read_ahead_edges {
         }
         assert_eq!(got, first);
         assert!(!got.windows(21).any(|w| w == b"TAIL-SHOULD-NOT-APPEAR"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_client_with_a_different_sid_does_not_reach_the_handler() {
+        let name = format!(r"\\.\pipe\agent-vault-client-{}", std::process::id());
+        let sid = crate::peercred::current_user_sid().unwrap();
+        let sids = vec![sid.clone()];
+        let server = bind_pipe(&name, &sids).unwrap();
+        let task = tokio::spawn(serve_pipe(
+            server,
+            name.clone(),
+            sids,
+            "S-1-5-18".into(),
+            |_| async { crate::http::response(200, &[], b"not reached".to_vec()) },
+        ));
+        let mut client = crate::peercred::connect_pipe_async(&name, &sid).unwrap();
+        client
+            .write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_end(&mut reply),
+        )
+        .await
+        .unwrap();
+        assert!(reply.is_empty());
+        task.abort();
     }
 }

@@ -60,6 +60,18 @@ jobs:
         working-directory: .
         run: AV_IMPL=rust AV_REQUIRE_IMPL=1 npm run conformance
 
+      - name: Windows archive and smoke test
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: pwsh
+        run: |
+          $target = 'x86_64-pc-windows-msvc'
+          cargo build --manifest-path rust/Cargo.toml --locked --target $target -p av-cli -p av-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Select-String -Path rust/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          ./packaging/windows-archive.ps1 -Version $version -Profile debug
+          ./packaging/windows-smoke.ps1 -Archive "dist/agent-vault-$version-$target.zip"
+
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:

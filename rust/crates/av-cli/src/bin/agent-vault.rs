@@ -5,6 +5,11 @@ use clap::Parser;
 
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
+    // Windows archives carry the setup entry in the CLI executable.
+    #[cfg(windows)]
+    if argv.get(1).is_some_and(|arg| arg == "system-setup") {
+        std::process::exit(av_cli::setup::run_setup_argv(&argv[2..]).code());
+    }
     if let Some(exit) = av_cli::refuse_root(&argv) {
         std::process::exit(exit.code());
     }

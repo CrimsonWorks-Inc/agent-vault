@@ -63,6 +63,7 @@ struct Mutation {
     from: String,
     to: String,
     test: Option<String>,
+    target: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,6 +105,11 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         }
         mutations.retain(|m| opts.only.contains(&m.name));
     }
+    mutations.retain(|m| {
+        m.target
+            .as_deref()
+            .is_none_or(|target| target == std::env::consts::FAMILY)
+    });
     if mutations.is_empty() {
         println!("mutation: no entries in crates/*/mutations.toml");
         return Ok(true);
@@ -219,7 +225,10 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
                     .ok_or_else(|| format!("{at}: missing `{k}`"))
             };
             for k in entry.fields.keys() {
-                if !matches!(k.as_str(), "name" | "file" | "from" | "to" | "test") {
+                if !matches!(
+                    k.as_str(),
+                    "name" | "file" | "from" | "to" | "test" | "target"
+                ) {
                     return Err(format!("{at}: unknown key `{k}`"));
                 }
             }
@@ -230,6 +239,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
                 from: get("from")?,
                 to: get("to")?,
                 test: entry.fields.get("test").cloned(),
+                target: entry.fields.get("target").cloned(),
             };
             if m.from.is_empty() || m.from == m.to {
                 return Err(format!(

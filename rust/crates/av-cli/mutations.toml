@@ -947,10 +947,3 @@ from = '''            "-p".as_ref(),
 to = '''            "-p".as_ref(),
             "com.apple.quarantine-not".as_ref(),'''
 test = "mac_apps::tests::the_quarantine_mark_is_seen"
-
-[[mutation]]
-name = "the CLI sends to a control pipe whose server is not the daemon"
-file = "src/http_client.rs"
-from = "    if !expected.iter().any(|e| e == &server_sid) {"
-to = "    if false && !expected.iter().any(|e| e == &server_sid) {"
-test = "windows_tests"

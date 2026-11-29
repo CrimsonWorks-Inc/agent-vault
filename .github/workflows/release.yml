@@ -53,6 +53,8 @@ jobs:
             os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -91,6 +93,7 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p av-cli -p av-daemon
 
       - name: Stage
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           stage="dist/${{ steps.version.outputs.name }}"
@@ -131,6 +134,7 @@ jobs:
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
 
       - name: Archive
+        if: runner.os != 'Windows'
         id: archive
         shell: bash
         run: |
@@ -138,15 +142,23 @@ jobs:
           tar -czf "${{ steps.version.outputs.name }}.tar.gz" "${{ steps.version.outputs.name }}"
           echo "path=dist/${{ steps.version.outputs.name }}.tar.gz" >> "$GITHUB_OUTPUT"
 
+      - name: Windows ZIP
+        if: runner.os == 'Windows'
+        id: windows
+        shell: pwsh
+        run: |
+          ./packaging/windows-archive.ps1 -Version '${{ steps.version.outputs.version }}'
+          "path=dist/${{ steps.version.outputs.name }}.zip" >> $env:GITHUB_OUTPUT
+
       - name: Build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: ${{ steps.archive.outputs.path }}
+          subject-path: ${{ steps.archive.outputs.path || steps.windows.outputs.path }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.version.outputs.name }}
-          path: ${{ steps.archive.outputs.path }}
+          path: ${{ steps.archive.outputs.path || steps.windows.outputs.path }}
           if-no-files-found: error
 
   # The companion: a universal macOS app in a .dmg, signed and notarized when
@@ -261,7 +273,7 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum *.tar.gz *.dmg > SHA256SUMS
+          sha256sum *.tar.gz *.dmg *.zip > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         id: publish
@@ -271,9 +283,9 @@ jobs:
           tag="${{ inputs.tag || github.ref_name }}"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.tar.gz dist/*.dmg dist/SHA256SUMS packaging/install.sh --clobber
+            gh release upload "$tag" dist/*.tar.gz dist/*.dmg dist/*.zip dist/SHA256SUMS packaging/install.sh packaging/install.ps1 --clobber
           else
-            gh release create "$tag" dist/*.tar.gz dist/*.dmg dist/SHA256SUMS packaging/install.sh \
+            gh release create "$tag" dist/*.tar.gz dist/*.dmg dist/*.zip dist/SHA256SUMS packaging/install.sh packaging/install.ps1 \
               --title "agent-vault $tag" --notes-file packaging/RELEASE_NOTES.md --verify-tag
           fi
 

@@ -653,10 +653,9 @@ async fn stubbed_ui() -> (Ui, SoftKey, Canned) {
     let canned: Canned = std::sync::Arc::new(std::sync::Mutex::new((200, json!({}))));
     let sockdir = tempfile::Builder::new().prefix("avs").tempdir().unwrap();
     let sock = sockdir.path().join("c.sock");
-    let listener = crate::listen::bind_unix(&sock).unwrap();
     let d = base._w.daemon.clone();
     let c2 = canned.clone();
-    tokio::spawn(crate::listen::serve_unix(listener, None, move |req| {
+    super::ui::spawn_control(&sock, move |req| {
         let (d, c) = (d.clone(), c2.clone());
         async move {
             if req.method == "POST" && req.target == "/v1/sessions" {
@@ -669,9 +668,10 @@ async fn stubbed_ui() -> (Ui, SoftKey, Canned) {
             }
             d.on_control(req).await
         }
-    }));
+    });
     let distdir = tempfile::tempdir().unwrap();
     dist(distdir.path());
+    #[cfg(unix)] // Only the Unix fixture creates the symlink.
     std::fs::remove_file(distdir.path().join("assets/link.js")).unwrap();
     // The same port as the UI the origin was registered for is not needed:
     // register this one too.

@@ -86,7 +86,31 @@ pub(super) fn dist(dir: &Path) {
     std::fs::write(dir.join("assets/app-1.js"), "console.log(1)").unwrap();
     std::fs::write(dir.join("assets/app-1.js.map"), "{}").unwrap();
     std::fs::write(dir.join("assets/notes.txt"), "no").unwrap();
+    #[cfg(unix)] // The fixture uses a Unix symlink and /etc/hosts.
     std::os::unix::fs::symlink("/etc/hosts", dir.join("assets/link.js")).unwrap();
+}
+
+pub(super) fn spawn_control<F, Fut>(sock: &Path, handler: F)
+where
+    F: Fn(crate::server::Incoming) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = crate::http::Resp> + Send + 'static,
+{
+    #[cfg(unix)]
+    tokio::spawn(crate::listen::serve_unix(
+        crate::listen::bind_unix(sock).unwrap(),
+        None,
+        handler,
+    ));
+    #[cfg(windows)]
+    {
+        let name = crate::peercred::pipe_for_path(sock);
+        let sid = crate::peercred::current_user_sid().unwrap();
+        let sids = vec![sid.clone()];
+        let listener = crate::listen::bind_pipe(&name, &sids).unwrap();
+        tokio::spawn(crate::listen::serve_pipe(
+            listener, name, sids, sid, handler,
+        ));
+    }
 }
 
 impl Ui {
@@ -94,12 +118,11 @@ impl Ui {
         let sockdir = tempfile::Builder::new().prefix("avd").tempdir().unwrap();
         let sock = sockdir.path().join("c.sock");
         let w = World::seeded(json!({})).await;
-        let listener = crate::listen::bind_unix(&sock).unwrap();
         let d = w.daemon.clone();
-        tokio::spawn(crate::listen::serve_unix(listener, None, move |req| {
+        spawn_control(&sock, move |req| {
             let d = d.clone();
             async move { d.on_control(req).await }
-        }));
+        });
         let distdir = tempfile::tempdir().unwrap();
         dist(distdir.path());
         let ui = UiServer::start(

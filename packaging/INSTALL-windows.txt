@@ -1,0 +1,16 @@
+agent-vault for Windows x64
+
+Verify the ZIP against the matching SHA256SUMS from the release before
+extracting it. From an elevated PowerShell, run:
+
+  & '.\bin\agent-vault.exe' system-setup install --user 'COMPUTER\username'
+
+Replace COMPUTER\username with the account that will use the vault. You
+can also install directly from GitHub with the release's install.ps1.
+
+From an ordinary PowerShell, run:
+
+  & "$env:ProgramFiles\agent-vault\bin\agent-vault.exe" passphrase set
+
+See https://github.com/CrimsonWorks-Inc/agent-vault/blob/main/docs/windows.md
+for the Windows walkthrough and security limits.

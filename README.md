@@ -92,6 +92,12 @@ and requires a test to notice. It also fails when a mutation anchor drifts after
 refactor, so a moved check cannot quietly escape coverage. [`rust/README.md`](rust/README.md)
 covers the crates, the database and the port's own limits.
 
+## Windows
+
+The Windows x64 archive includes the CLI and daemon. The system install
+uses a dedicated Windows service and a local named pipe for control.
+Follow the [Windows install and test guide](docs/windows.md).
+
 ## Use it
 
 ```bash

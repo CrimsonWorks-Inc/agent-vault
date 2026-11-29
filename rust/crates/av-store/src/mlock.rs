@@ -229,6 +229,67 @@ pub mod winacl {
         }
     }
 
+    /// Compare two handles by their volume and on-volume file identifier.
+    pub fn same_file(left: &std::fs::File, right: &std::fs::File) -> std::io::Result<bool> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+
+        let identity = |file: &std::fs::File| {
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: the borrowed handle and writable structure both live
+            // through the query.
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok((
+                info.dwVolumeSerialNumber,
+                info.nFileIndexHigh,
+                info.nFileIndexLow,
+            ))
+        };
+        Ok(identity(left)? == identity(right)?)
+    }
+
+    /// Create a directory with an explicit DACL before exposing it to other users.
+    pub fn create_secured_dir(path: &Path, sddl: &str) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+        // SAFETY: both strings are NUL-terminated and the security descriptor
+        // lives through the call that creates the directory.
+        unsafe {
+            let mut descriptor = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let attrs = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let result = if CreateDirectoryW(name.as_ptr(), &attrs) == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            };
+            LocalFree(descriptor);
+            result
+        }
+    }
+
     /// Set a protected DACL on `path` admitting full access for SYSTEM and
     /// for each SID in `sids`, and nobody else. The Windows counterpart of
     /// mode 0600/0700 and of the system vault's 0700 owned by the daemon

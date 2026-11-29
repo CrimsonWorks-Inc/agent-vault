@@ -3372,13 +3372,31 @@ test = "tests::waiting"
 [[mutation]]
 name = "the control pipe accepts a client whose SID is not the enrolled user"
 file = "src/listen.rs"
-from = "                    Ok(sid) if &sid == want || sid == me => {}"
-to = "                    Ok(_sid) => {}"
-test = "windows_tests"
+from = 'Ok(sid) if sid == enrolled'
+to = 'Ok(_)'
+test = "a_client_with_a_different_sid_does_not_reach_the_handler"
+target = "windows"
 
 [[mutation]]
 name = "the control pipe is created without refusing a squatter that owns the name first"
-file = "src/listen.rs"
-from = "            .first_pipe_instance(true)"
-to = "            .first_pipe_instance(false)"
-test = "windows_tests"
+file = "src/peercred.rs"
+from = '.first_pipe_instance(first)'
+to = '.first_pipe_instance(first && !first)'
+test = "a_first_instance_refuses_a_name_already_owned"
+target = "windows"
+
+[[mutation]]
+name = "a client sends to a control pipe whose server is not the daemon"
+file = "src/peercred.rs"
+from = '    if pipe_server_sid(file.as_raw_handle())? != expected {'
+to = '    if pipe_server_sid(file.as_raw_handle())? != expected && expected.is_empty() {'
+test = "a_pipe_refuses_a_squatter_before_sending_data"
+target = "windows"
+
+[[mutation]]
+name = "the pipe DACL grants every interactive user data access"
+file = "src/peercred.rs"
+from = '    let mut aces = String::new();'
+to = '    let mut aces = String::from("(A;;0x100003;;;IU)");'
+test = "a_pipe_refuses_a_client_omitted_from_its_dacl"
+target = "windows"

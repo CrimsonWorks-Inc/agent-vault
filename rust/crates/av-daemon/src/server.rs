@@ -929,6 +929,12 @@ impl Daemon {
         }) {
             let me = crate::peercred::current_user_sid()?;
             let enrolled = self.opts.enrolled_sid.clone().unwrap_or_else(|| me.clone());
+            if self.opts.enrolled_sid.is_some() {
+                crate::peercred::validate_sid(&enrolled)?;
+                if enrolled != me {
+                    crate::peercred::allow_server_identity_query(&enrolled, &me)?;
+                }
+            }
             let mut sids = vec![me];
             if !sids.contains(&enrolled) {
                 sids.push(enrolled.clone());

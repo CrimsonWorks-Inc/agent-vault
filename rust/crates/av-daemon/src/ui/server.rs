@@ -230,13 +230,18 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
             use std::os::unix::fs::OpenOptionsExt;
             oo.custom_flags(libc::O_NOFOLLOW);
         }
+        #[cfg(unix)]
         let mut f = oo.open(p).map_err(|e| {
-            #[cfg(unix)]
             if e.raw_os_error() == Some(libc::ELOOP) {
                 return refuse(format!("{} is a symlink", p.display()));
             }
             e
         })?;
+        #[cfg(windows)]
+        let mut f = {
+            av_store::platform::open_options_private(&mut oo);
+            oo.open(p)?
+        };
         let opened = f.metadata()?;
         if !opened.is_file() {
             return Err(refuse(format!("{} is not a regular file", p.display())));
@@ -245,13 +250,14 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
         if !real.starts_with(&root) || real == root {
             return Err(refuse(format!("{} is outside dist", p.display())));
         }
+        #[cfg(unix)]
         let named = std::fs::metadata(&real)?;
         #[cfg(unix)]
         if named.dev() != opened.dev() || named.ino() != opened.ino() {
             return Err(refuse(format!("{} changed while it was read", p.display())));
         }
         #[cfg(windows)]
-        if named.len() != opened.len() {
+        if !av_store::mlock::winacl::same_file(&f, &std::fs::File::open(&real)?)? {
             return Err(refuse(format!("{} changed while it was read", p.display())));
         }
         let mut out = Vec::new();

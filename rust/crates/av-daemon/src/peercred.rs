@@ -269,23 +269,36 @@ pub fn service_user_sid() -> std::io::Result<String> {
     av_store::mlock::winacl::service_sid("agent-vault")
 }
 
-/// The user SID of the client connected to a pipe server handle.
+/// Identify the client token associated with the last byte read from the pipe.
 #[cfg(windows)]
-pub fn pipe_client_sid(handle: std::os::windows::io::RawHandle) -> std::io::Result<String> {
-    // SAFETY: `handle` is a live named-pipe handle borrowed from the
-    // server stream for the duration of the call.
-    let pid = unsafe {
-        let mut pid: u32 = 0;
-        if windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId(
-            handle as windows_sys::Win32::Foundation::HANDLE,
-            &mut pid,
-        ) == 0
-        {
+pub(crate) fn pipe_client_sid(
+    handle: &tokio::net::windows::named_pipe::NamedPipeServer,
+) -> std::io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
+    use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+    // SAFETY: the borrowed pipe handle is live. Impersonation is thread-local
+    // and there is no await or user code before restoring the thread token.
+    unsafe {
+        if ImpersonateNamedPipeClient(handle.as_raw_handle()) == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        pid
-    };
-    process_user_sid(pid)
+        let mut token = std::ptr::null_mut();
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token);
+        let error = (opened == 0).then(std::io::Error::last_os_error);
+        if RevertToSelf() == 0 {
+            std::process::abort();
+        }
+        if let Some(error) = error {
+            return Err(error);
+        }
+        let sid = sid_of_token(token);
+        CloseHandle(token);
+        sid
+    }
 }
 
 /// The user SID of the server behind a connected pipe client handle.
@@ -306,6 +319,59 @@ pub fn pipe_server_sid(handle: std::os::windows::io::RawHandle) -> std::io::Resu
     process_user_sid(pid)
 }
 
+/// Let the enrolled user query the service token for server authentication.
+#[cfg(windows)]
+pub(crate) fn allow_server_identity_query(enrolled: &str, service: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION};
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // Only query access is delegated. This does not allow the client to
+    // duplicate the service token or read, modify, or terminate the process.
+    for (object, rights) in [("process", "0x1000"), ("token", "0x8")] {
+        let sddl: Vec<u16> =
+            format!("D:P(A;;GA;;;SY)(A;;GA;;;{service})(A;;{rights};;;{enrolled})")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+        // SAFETY: the descriptor stays live across the update. The current
+        // process handle is borrowed and the token handle is closed here.
+        unsafe {
+            let mut descriptor = std::ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let process = GetCurrentProcess();
+            let mut token = std::ptr::null_mut();
+            let result =
+                if object == "token" && OpenProcessToken(process, WRITE_DAC, &mut token) == 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    let target = if token.is_null() { process } else { token };
+                    if SetKernelObjectSecurity(target, DACL_SECURITY_INFORMATION, descriptor) == 0 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                };
+            if !token.is_null() {
+                CloseHandle(token);
+            }
+            LocalFree(descriptor);
+            result?;
+        }
+    }
+    Ok(())
+}
+
 /// Create a local, byte-mode control pipe with an explicit protected DACL.
 #[cfg(windows)]
 pub(crate) fn create_pipe(
@@ -322,9 +388,7 @@ pub(crate) fn create_pipe(
     // FILE_CREATE_PIPE_INSTANCE, so clients receive specific data rights.
     let mut aces = String::new();
     for (index, sid) in sids.iter().enumerate() {
-        if !sid.starts_with("S-1-") || !sid[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
+        validate_sid(sid)?;
         let access = if index == 0 { "GA" } else { "0x100003" };
         aces.push_str(&format!("(A;;{access};;;{sid})"));
     }
@@ -370,6 +434,15 @@ pub fn pipe_for_path(path: &std::path::Path) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hash);
     format!("{DEFAULT_PIPE_NAME}-{:016x}", hash.finish())
+}
+
+#[cfg(windows)]
+pub(crate) fn validate_sid(sid: &str) -> std::io::Result<()> {
+    if sid.starts_with("S-1-") && sid[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::InvalidInput.into())
+    }
 }
 
 #[cfg(windows)]
@@ -480,8 +553,24 @@ pub fn with_umask<T>(_mask: u32, f: impl FnOnce() -> T) -> T {
 #[cfg(windows)]
 pub fn disable_core_dumps() -> std::io::Result<()> {
     // SAFETY: SetErrorMode takes plain flags and returns the old mode.
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
+    };
+    use windows_sys::Win32::System::ErrorReporting::WerAddExcludedApplication;
+
+    let executable = std::env::current_exe()?;
+    let basename = executable
+        .file_name()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<u16> = basename.encode_wide().chain([0]).collect();
+    // SAFETY: the flags are value arguments and the filename is NUL-terminated.
     unsafe {
-        windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x0001 | 0x0002 | 0x8000);
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        let result = WerAddExcludedApplication(name.as_ptr(), 0);
+        if result < 0 {
+            return Err(std::io::Error::from_raw_os_error(result));
+        }
     }
     Ok(())
 }
@@ -514,6 +603,15 @@ mod windows_tests {
             open_control_pipe(&name, 0).unwrap_err().kind(),
             std::io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[tokio::test]
+    async fn a_first_instance_refuses_a_name_already_owned() {
+        let name = format!(r"\\.\pipe\agent-vault-first-{}", std::process::id());
+        let sid = current_user_sid().unwrap();
+        let sids = [sid];
+        let _squatter = create_pipe(&name, &sids, true).unwrap();
+        assert!(create_pipe(&name, &sids, true).is_err());
     }
 
     #[tokio::test]
