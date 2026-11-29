@@ -155,7 +155,9 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
     for (i, m) in mutations.iter().enumerate() {
         let path = tree.join(&m.rel_file);
         let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mutated = original.replacen(&m.from, &m.to, 1);
+        // Validate and apply the same anchors in LF and CRLF checkouts.
+        // The exact original bytes are restored after the trial.
+        let mutated = original.replace("\r\n", "\n").replacen(&m.from, &m.to, 1);
         fs::write(&path, &mutated).map_err(|e| format!("{}: {e}", path.display()))?;
         let log = logs.join(format!("{i:03}.log"));
         let started = Instant::now();
@@ -214,7 +216,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
         let toml_path = dir.join("mutations.toml");
         let src =
             fs::read_to_string(&toml_path).map_err(|e| format!("{}: {e}", toml_path.display()))?;
-        let entries = toml_lite::parse_tables(&src, "mutation")
+        let entries = toml_lite::parse_tables(&src.replace("\r\n", "\n"), "mutation")
             .map_err(|e| format!("{}: {e}", toml_path.display()))?;
         for entry in entries {
             let at = format!("{}:{}", toml_path.display(), entry.line);
@@ -259,7 +261,7 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
             let file = root.join(&m.rel_file);
             let text =
                 fs::read_to_string(&file).map_err(|e| format!("{at}: {}: {e}", file.display()))?;
-            let n = text.matches(m.from.as_str()).count();
+            let n = text.replace("\r\n", "\n").matches(m.from.as_str()).count();
             if n != 1 {
                 return Err(format!(
                     "{at}: `from` must appear exactly once in {}, found {n}; the entry is stale",

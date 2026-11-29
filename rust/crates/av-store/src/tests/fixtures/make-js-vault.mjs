@@ -6,10 +6,12 @@
 
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const [, , src, dir, factor, out] = process.argv
-const { Vault } = await import(`file://${src}/store/vault.js`)
-const { exportBackup } = await import(`file://${src}/store/backup.js`)
+const { Vault } = await import(pathToFileURL(join(src, 'store', 'vault.js')).href)
+const { exportBackup } = await import(pathToFileURL(join(src, 'store', 'backup.js')).href)
 
 const PASSPHRASE = 'test-passphrase-not-real'
 const RECOVERY = 'test-recovery-passphrase-not-real'

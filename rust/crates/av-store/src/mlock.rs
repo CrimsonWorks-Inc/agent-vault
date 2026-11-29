@@ -556,6 +556,16 @@ pub mod winacl {
             && allowed.iter().all(|sid| sid == &me || sid == "S-1-5-18"))
     }
 
+    /// Compare a protected DACL to the specified access principals.
+    pub fn dacl_matches(path: &Path, principals: &[&str]) -> std::io::Result<bool> {
+        let (protected, allowed) = read_dacl(path)?;
+        Ok(protected
+            && allowed.len() == principals.len()
+            && principals
+                .iter()
+                .all(|wanted| allowed.iter().any(|sid| sid == wanted)))
+    }
+
     fn read_dacl(path: &Path) -> std::io::Result<(bool, Vec<String>)> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::LocalFree;

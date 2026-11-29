@@ -25,10 +25,14 @@ fn repo_src() -> PathBuf {
     if let Some(d) = std::env::var_os("AV_JS_SRC_DIR") {
         return PathBuf::from(d);
     }
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../legacy/js/src")
-        .canonicalize()
-        .expect("the JS reference at legacy/js/src (or set AV_JS_SRC_DIR)")
+    // Keep the absolute checkout path. On Windows canonicalize adds a
+    // verbatim-device prefix that is not a Node file URL path.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../legacy/js/src");
+    assert!(
+        path.is_dir(),
+        "the JS reference at legacy/js/src (or set AV_JS_SRC_DIR)"
+    );
+    path
 }
 
 /// Build a JS vault with the JS store (`node`, required: the fixture is the

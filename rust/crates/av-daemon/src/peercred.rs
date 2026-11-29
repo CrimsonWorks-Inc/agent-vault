@@ -586,6 +586,130 @@ mod windows_tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the installed service and the standard account created by Windows smoke CI"]
+    fn the_installed_service_accepts_an_enrolled_user_who_cannot_read_the_vault() {
+        use std::io::{Read, Write};
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        use av_store::mlock::winacl::{dacl_matches, system_folder, SystemFolder};
+        use windows_sys::Win32::Security::{
+            CheckTokenMembership, CreateWellKnownSid, ImpersonateLoggedOnUser, LogonUserW,
+            RevertToSelf, WinBuiltinAdministratorsSid, LOGON32_LOGON_INTERACTIVE,
+            LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT,
+        };
+
+        let account = std::env::var("AV_SMOKE_ACCOUNT").unwrap();
+        let (domain, username) = account.split_once('\\').unwrap();
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let domain = wide(domain);
+        let username = wide(username);
+        let mut line = zeroize::Zeroizing::new(String::new());
+        std::io::stdin().read_line(&mut line).unwrap();
+        let password = zeroize::Zeroizing::new(wide(line.trim_end_matches(['\r', '\n'])));
+
+        let service = service_user_sid().unwrap();
+        let vault = system_folder(SystemFolder::ProgramData)
+            .unwrap()
+            .join("agent-vault")
+            .join("vault");
+        let binary = system_folder(SystemFolder::ProgramFiles)
+            .unwrap()
+            .join("agent-vault/bin/agent-vault.exe");
+        assert!(
+            dacl_matches(&vault, &["S-1-5-18", &service])
+                .expect("read the administrator-owned vault DACL"),
+            "the vault must grant access only to SYSTEM and the service"
+        );
+
+        struct RestoreIdentity;
+        impl Drop for RestoreIdentity {
+            fn drop(&mut self) {
+                // SAFETY: the outer test established impersonation on this thread.
+                if unsafe { RevertToSelf() } == 0 {
+                    std::process::abort();
+                }
+            }
+        }
+
+        // SAFETY: all strings are NUL-terminated. LogonUserW returns an
+        // owned token, and RestoreIdentity ends impersonation on this thread.
+        let token = unsafe {
+            let mut handle = std::ptr::null_mut();
+            let mut error = None;
+            for logon in [LOGON32_LOGON_INTERACTIVE, LOGON32_LOGON_NETWORK] {
+                if LogonUserW(
+                    username.as_ptr(),
+                    domain.as_ptr(),
+                    password.as_ptr(),
+                    logon,
+                    LOGON32_PROVIDER_DEFAULT,
+                    &mut handle,
+                ) != 0
+                {
+                    break;
+                }
+                error = Some(std::io::Error::last_os_error());
+            }
+            assert!(
+                !handle.is_null(),
+                "could not log on as the fixture user: {error:?}"
+            );
+            OwnedHandle::from_raw_handle(handle)
+        };
+        assert_ne!(
+            sid_of_token(token.as_raw_handle()).unwrap(),
+            current_user_sid().unwrap()
+        );
+        // SAFETY: the token stays open through impersonation. A thread
+        // impersonation guard is established before executing any probe.
+        assert_ne!(unsafe { ImpersonateLoggedOnUser(token.as_raw_handle()) }, 0);
+        let _restore = RestoreIdentity;
+        let mut admin_sid = [0usize; 16];
+        let mut size = std::mem::size_of_val(&admin_sid) as u32;
+        let mut admin = 0;
+        // SAFETY: admin_sid is aligned and large enough for the well-known
+        // SID; the null token asks Windows to check the impersonated thread.
+        unsafe {
+            assert_ne!(
+                CreateWellKnownSid(
+                    WinBuiltinAdministratorsSid,
+                    std::ptr::null_mut(),
+                    admin_sid.as_mut_ptr().cast(),
+                    &mut size
+                ),
+                0
+            );
+            assert_ne!(
+                CheckTokenMembership(
+                    std::ptr::null_mut(),
+                    admin_sid.as_mut_ptr().cast(),
+                    &mut admin
+                ),
+                0
+            );
+        }
+        assert_eq!(admin, 0, "the probe must run with a standard-user token");
+        let error = std::fs::read_dir(vault).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let error = std::fs::OpenOptions::new()
+            .write(true)
+            .open(binary)
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let mut pipe = connect_pipe(DEFAULT_PIPE_NAME, &service)
+            .expect("authenticate the installed service from a standard-user token");
+        pipe.write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        pipe.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200 "),
+            "the service rejected the enrolled user"
+        );
+    }
+
+    #[test]
     fn the_current_process_reports_its_own_sid() {
         let sid = current_user_sid().unwrap();
         assert!(sid.starts_with("S-1-"), "{sid}");

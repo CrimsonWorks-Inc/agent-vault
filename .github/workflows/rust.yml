@@ -90,6 +90,16 @@ jobs:
       - name: Build the Windows release binaries
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -p av-cli -p av-daemon
 
+      - name: Compile the Windows service isolation probe
+        shell: pwsh
+        run: |
+          $probe = cargo test --release --locked --target x86_64-pc-windows-msvc -p av-daemon --lib --no-run --message-format json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'av_daemon' -and $_.profile.test -and $_.executable }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (@($probe).Count -ne 1) { throw 'The service isolation probe was not compiled' }
+          "AV_SMOKE_PROBE=$($probe.executable)" >> $env:GITHUB_ENV
+
       - name: Build and test the Windows archive
         working-directory: .
         shell: pwsh

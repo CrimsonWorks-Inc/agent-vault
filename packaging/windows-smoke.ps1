@@ -119,27 +119,6 @@ $members = Get-LocalGroupMember -SID 'S-1-5-32-545'
 if ($account.SID -notin $members.SID) {
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
 }
-$powershell = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
-function Invoke-ScheduledProbe {
-    param([string]$Name, [hashtable]$Identity, [string]$Script)
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -EncodedCommand $encoded"
-    Register-ScheduledTask -TaskName $Name -Action $action @Identity | Out-Null
-    try {
-        $before = (Get-ScheduledTaskInfo -TaskName $Name).LastRunTime
-        Start-ScheduledTask -TaskName $Name
-        for ($i = 0; $i -lt 150; $i++) {
-            Start-Sleep -Milliseconds 200
-            $info = Get-ScheduledTaskInfo -TaskName $Name
-            if ($info.LastRunTime -gt $before -and (Get-ScheduledTask -TaskName $Name).State -eq 'Ready') {
-                if ($info.LastTaskResult -ne 0) { throw "$Name failed ($($info.LastTaskResult))" }
-                return
-            }
-        }
-        throw "$Name did not finish"
-    } finally { Unregister-ScheduledTask -TaskName $Name -Confirm:$false }
-}
-
 try {
     $null = Invoke-Vault @('system-setup','install','--user',$user,'--dry-run')
     & $cli system-setup install --user $user
@@ -149,78 +128,27 @@ try {
     if ($service.StartName -ne 'NT SERVICE\agent-vault' -or $service.State -ne 'Running') { throw 'The SCM did not start the virtual account service' }
     if ((Get-Acl $program).Owner -notmatch 'Administrators$') { throw 'Administrators do not own the installed tree' }
 
-    # Standard enrolled user can authenticate the service while the vault
-    # directory remains inaccessible to the same token.
-    $probe = @'
-$env:AGENT_VAULT_ALLOW_ROOT = $null
-$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
-if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 4 }
-$cli = "$env:ProgramFiles/agent-vault/bin/agent-vault.exe"
-$result = & $cli --json status
-if ($LASTEXITCODE -ne 0) { exit 3 }
-try {
-    $file = [System.IO.File]::Open($cli, 'Open', 'Write')
-    $file.Dispose()
-    exit 6
-} catch [System.UnauthorizedAccessException] {
-    # Expected for a binary in the privileged install tree.
-}
-try {
-    $status = ConvertFrom-Json ($result -join "`n") -ErrorAction Stop
-    if (!$status.ok) { exit 5 }
-    [void][System.IO.Directory]::GetFileSystemEntries("$env:ProgramData/agent-vault/vault")
-    exit 1
-} catch [System.UnauthorizedAccessException] {
-    exit 0
-} catch {
-    exit 2
-}
-'@
-    # A full local logon gives the probe an actual standard-user token.
-    # Direct process launch can be unavailable in a runner service session.
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
-    $start = [System.Diagnostics.ProcessStartInfo]::new($powershell)
+    # Use a real standard-user token without depending on a second desktop
+    # session. The probe authenticates the pipe and asks Windows to open
+    # both the vault and a protected binary with that token.
+    if (!(Test-Path $env:AV_SMOKE_PROBE -PathType Leaf)) { throw 'The service isolation probe is missing' }
+    $start = [System.Diagnostics.ProcessStartInfo]::new($env:AV_SMOKE_PROBE)
     $start.UseShellExecute = $false
-    $start.WorkingDirectory = $env:SystemRoot
-    $start.UserName = $testUser
-    $start.Domain = $env:COMPUTERNAME
-    $start.Password = $securePassword
-    $start.ArgumentList.Add('-NoProfile')
-    $start.ArgumentList.Add('-EncodedCommand')
-    $start.ArgumentList.Add($encoded)
-    $check = $null
-    try { $check = [System.Diagnostics.Process]::Start($start) }
-    catch { Write-Host 'Direct alternate-user launch is unavailable, using Task Scheduler' }
-    if ($check) {
-        try {
-            if (!$check.WaitForExit(30000)) {
-                $check.Kill()
-                throw 'The standard-user probe timed out'
-            }
-            if ($check.ExitCode -ne 0) { throw "Standard-user probe failed ($($check.ExitCode))" }
-        } finally { $check.Dispose() }
-    } else {
-        Invoke-ScheduledProbe 'agent-vault-smoke-standard-user' @{
-            User = $user
-            Password = $testPassword
-            RunLevel = 'Limited'
-        } $probe
-    }
-
-    # Read the vault DACL as SYSTEM without taking ownership or rewriting it.
-    $aclProbe = @'
-$ErrorActionPreference = 'Stop'
-$acl = Get-Acl "$env:ProgramData/agent-vault/vault"
-$service = [System.Security.Principal.NTAccount]::new('NT SERVICE\agent-vault')
-$sid = $service.Translate([System.Security.Principal.SecurityIdentifier]).Value
-$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2) { exit 1 }
-if (@($rules | Where-Object { $_.IdentityReference.Value -notin @('S-1-5-18', $sid) -or $_.AccessControlType -ne 'Allow' }).Count) { exit 2 }
-exit 0
-'@
-    $system = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    Invoke-ScheduledProbe 'agent-vault-smoke-acl' @{Principal = $system} $aclProbe
+    $start.RedirectStandardInput = $true
+    $start.Environment['AV_SMOKE_ACCOUNT'] = $user
+    $start.ArgumentList.Add('--ignored')
+    $start.ArgumentList.Add('--exact')
+    $start.ArgumentList.Add('peercred::windows_tests::the_installed_service_accepts_an_enrolled_user_who_cannot_read_the_vault')
+    $probe = [System.Diagnostics.Process]::Start($start)
+    try {
+        $probe.StandardInput.WriteLine($testPassword)
+        $probe.StandardInput.Close()
+        if (!$probe.WaitForExit(30000)) {
+            $probe.Kill()
+            throw 'The standard-user probe timed out'
+        }
+        if ($probe.ExitCode -ne 0) { throw "The standard-user probe failed ($($probe.ExitCode))" }
+    } finally { $probe.Dispose() }
     Write-Host 'SCM service, enrolled standard-user control and vault DACL passed'
 } finally {
     & "$stage/bin/agent-vault.exe" system-setup uninstall

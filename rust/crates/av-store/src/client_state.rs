@@ -431,7 +431,14 @@ mod tests {
         let d = state_dir();
         match std::env::var_os("AGENT_VAULT_DIR") {
             Some(v) if !v.is_empty() => assert_eq!(d, PathBuf::from(v)),
-            _ => assert!(d.ends_with(DEFAULT_STATE_DIR)),
+            _ => {
+                #[cfg(windows)]
+                if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+                    assert_eq!(d, PathBuf::from(local).join("agent-vault"));
+                    return;
+                }
+                assert!(d.ends_with(DEFAULT_STATE_DIR));
+            }
         }
     }
 }

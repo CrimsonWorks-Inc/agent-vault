@@ -22823,7 +22823,9 @@ fn ui_source_text(at: &std::path::Path) -> String {
 fn ui_docs_catalog_count_and_every_documented_tool_match_the_rust_mcp_catalog() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-    let docs = std::fs::read_to_string(root.join("web/src/components/docs/sections.jsx")).unwrap();
+    let docs = std::fs::read_to_string(root.join("web/src/components/docs/sections.jsx"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let all = ui_source_text(&root.join("web/src"));
     let tools = av_daemon::mcp::tools();
     let mut names = tools

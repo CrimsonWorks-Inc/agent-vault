@@ -38,7 +38,8 @@ try {
         if ($User -match '["\r\n]') { throw 'The enrolled account name is invalid' }
         $setup = Start-Process $cli -Verb RunAs -Wait -PassThru -ArgumentList ('system-setup install --user "{0}"' -f $User)
         if ($setup.ExitCode -ne 0) { throw "Setup exited with code $($setup.ExitCode)" }
-        Write-Host 'From an ordinary PowerShell, run agent-vault passphrase set before connecting an agent.'
+        Write-Host 'From an ordinary PowerShell, run this before connecting an agent:'
+        Write-Host '& "$env:ProgramFiles\agent-vault\bin\agent-vault.exe" passphrase set'
     }
 } finally {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
