@@ -1,0 +1,188 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Xml.Linq;
+using Microsoft.Win32;
+using Windows.Data.Xml.Dom;
+using Windows.UI.Notifications;
+
+namespace AgentVault.Companion.Windows;
+
+internal static class Settings
+{
+    private const string Preferences = @"Software\ioLite Labs\agent-vault-companion";
+    private const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunName = "agent-vault-companion";
+    public static bool Notifications
+    {
+        get { using var key = Registry.CurrentUser.OpenSubKey(Preferences); return key?.GetValue("Notifications") is not 0; }
+        set { using var key = Registry.CurrentUser.CreateSubKey(Preferences); key.SetValue("Notifications", value ? 1 : 0); }
+    }
+    public static bool StartAtLogin
+    {
+        get { using var key = Registry.CurrentUser.OpenSubKey(Run); return key?.GetValue(RunName) is not null; }
+        set
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(Run);
+            if (value) key.SetValue(RunName, QuotedExecutable);
+            else key.DeleteValue(RunName, throwOnMissingValue: false);
+        }
+    }
+    public static string QuotedExecutable => $"\"{Environment.ProcessPath}\"";
+
+    public static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+}
+
+internal sealed class Toasts : IDisposable
+{
+    public const string Id = "com.iolitelabs.agentvault.companion";
+    private static readonly Guid ActivationId = new("E9A9420C-D013-4C43-803D-05D5D99A1B9E");
+    private readonly ToastNotifier? notifier;
+    private readonly uint registration;
+
+    public Toasts(Action showFlyout)
+    {
+        try
+        {
+            using var app = Registry.CurrentUser.CreateSubKey($@"Software\Classes\AppUserModelId\{Id}");
+            app.SetValue("DisplayName", "agent-vault");
+            app.SetValue("CustomActivator", ActivationId.ToString("B"));
+            using var server = Registry.CurrentUser.CreateSubKey($@"Software\Classes\CLSID\{ActivationId:B}\LocalServer32");
+            server.SetValue("", Settings.QuotedExecutable + " --toast-activated");
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(Id));
+            var id = ActivationId;
+            Marshal.ThrowExceptionForHR(CoRegisterClassObject(ref id, new ToastClassFactory(showFlyout), 4, 1, out registration));
+            notifier = ToastNotificationManager.CreateToastNotifier(Id);
+        }
+        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or SecurityException) { }
+    }
+
+    public bool Blocked
+    {
+        get
+        {
+            try { return notifier?.Setting != NotificationSetting.Enabled; }
+            catch (COMException) { return true; }
+        }
+    }
+
+    public void Post(Notice notice)
+    {
+        if (Blocked) return;
+        try { notifier?.Show(new ToastNotification(Payload(notice))); }
+        catch (COMException) { }
+    }
+
+    internal static XmlDocument Payload(Notice notice)
+    {
+        var xml = new XElement("toast", new XElement("visual", new XElement("binding",
+            new XAttribute("template", "ToastGeneric"),
+            new XElement("text", notice.Title), new XElement("text", notice.Body))));
+        var document = new XmlDocument();
+        document.LoadXml(xml.ToString(SaveOptions.DisableFormatting));
+        return document;
+    }
+
+    public void Dispose()
+    {
+        if (registration != 0) _ = CoRevokeClassObject(registration);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+    [DllImport("ole32.dll")]
+    private static extern int CoRegisterClassObject(ref Guid clsid, [MarshalAs(UnmanagedType.Interface)] IToastClassFactory factory,
+        uint context, uint flags, out uint cookie);
+    [DllImport("ole32.dll")]
+    private static extern int CoRevokeClassObject(uint cookie);
+}
+
+[ComVisible(true), Guid("00000001-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IToastClassFactory
+{
+    [PreserveSig] int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance);
+    [PreserveSig] int LockServer([MarshalAs(UnmanagedType.Bool)] bool locked);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class ToastClassFactory(Action showFlyout) : IToastClassFactory
+{
+    public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
+    {
+        instance = IntPtr.Zero;
+        if (outer != IntPtr.Zero) return unchecked((int)0x80040110); // CLASS_E_NOAGGREGATION
+        var unknown = Marshal.GetIUnknownForObject(new ToastActivation(showFlyout));
+        try { return Marshal.QueryInterface(unknown, ref iid, out instance); }
+        finally { Marshal.Release(unknown); }
+    }
+
+    public int LockServer(bool locked) => 0;
+}
+
+[ComVisible(true), Guid("53E31837-6600-4A81-9395-75CFFE746F94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IToastActivation
+{
+    [PreserveSig] int Activate([MarshalAs(UnmanagedType.LPWStr)] string appId,
+        [MarshalAs(UnmanagedType.LPWStr)] string arguments, IntPtr input, uint inputCount);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class ToastActivation(Action showFlyout) : IToastActivation
+{
+    public int Activate(string appId, string arguments, IntPtr input, uint inputCount)
+    {
+        if (appId == Toasts.Id) showFlyout();
+        return 0;
+    }
+}
+
+internal static class Listeners
+{
+    public static bool OwnedBy(Uri link, int pid)
+    {
+        var found = false;
+        // IPv4 and IPv6 listener tables must both agree about this port.
+        return CheckTable(2, 24, 8, 20, link.Port, pid, ref found) &&
+               CheckTable(23, 56, 20, 52, link.Port, pid, ref found) && found;
+    }
+
+    private static bool CheckTable(int family, int stride, int portOffset, int pidOffset, int port, int pid, ref bool found)
+    {
+        const uint insufficientBuffer = 122;
+        const int ownerPidListener = 3;
+        var size = 0;
+        if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, family, ownerPidListener, 0) != insufficientBuffer)
+            return false;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var capacity = size;
+            var buffer = Marshal.AllocHGlobal(capacity);
+            try
+            {
+                var result = GetExtendedTcpTable(buffer, ref size, false, family, ownerPidListener, 0);
+                if (result == insufficientBuffer) continue;
+                if (result != 0 || capacity < sizeof(int)) return false;
+                var rows = Marshal.ReadInt32(buffer);
+                if (rows < 0 || rows > (capacity - sizeof(int)) / stride) return false;
+                for (var row = 0; row < rows; row++)
+                {
+                    var offset = sizeof(int) + row * stride;
+                    var localPort = Marshal.ReadByte(buffer, offset + portOffset) * 256 +
+                                    Marshal.ReadByte(buffer, offset + portOffset + 1);
+                    if (localPort != port) continue;
+                    if (Marshal.ReadInt32(buffer, offset + pidOffset) != pid) return false;
+                    found = true;
+                }
+                return true;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        return false;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, [MarshalAs(UnmanagedType.Bool)] bool sort,
+        int family, int tableClass, uint reserved);
+}
