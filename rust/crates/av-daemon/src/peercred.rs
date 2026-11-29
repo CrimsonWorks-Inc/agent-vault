@@ -444,7 +444,7 @@ fn verify_pipe_server(file: &std::fs::File, expected: &str) -> std::io::Result<(
     if pipe_owner_sid(file.as_raw_handle())? != expected {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "the control pipe is not owned by the expected agent-vault account",
+            "the control pipe owner differs from the expected Windows identity",
         ));
     }
     Ok(())
@@ -527,6 +527,90 @@ pub fn disable_core_dumps() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Enter the Windows service dispatcher. The SCM calls back here for this process.
+#[cfg(windows)]
+pub fn dispatch_windows_service() -> i32 {
+    win_service::run()
+}
+
+// The Windows service entry: the SCM starts this binary with `--service`
+// as `NT SERVICE\\agent-vault`. The service main reports running, runs
+// the daemon until the SCM stops it, and then exits the process, which
+// ends every listener with it (docs/windows.md).
+#[cfg(windows)]
+mod win_service {
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use windows_service::service::{
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        ServiceType,
+    };
+    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::{define_windows_service, service_dispatcher};
+
+    fn service_main(_args: Vec<OsString>) {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let stop = Mutex::new(Some(stop));
+        let handler = move |control| -> ServiceControlHandlerResult {
+            match control {
+                ServiceControl::Stop | ServiceControl::Shutdown => {
+                    if let Some(stop) = stop.lock().unwrap().take() {
+                        let _ = stop.send(());
+                    }
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            }
+        };
+        let status_handle = match service_control_handler::register("agent-vault", handler) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        let running = ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: ServiceState::Running,
+            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: Duration::default(),
+            process_id: None,
+        };
+        let _ = status_handle.set_service_status(ServiceStatus {
+            current_state: ServiceState::StartPending,
+            controls_accepted: ServiceControlAccept::empty(),
+            checkpoint: 1,
+            wait_hint: Duration::from_secs(30),
+            ..running
+        });
+        let ready = running.clone();
+        let exit = crate::run_as_service(stopped, move || {
+            let _ = status_handle.set_service_status(ready);
+        });
+        let stopped = ServiceStatus {
+            current_state: ServiceState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code: ServiceExitCode::Win32(exit.code() as u32),
+            ..running
+        };
+        let _ = status_handle.set_service_status(stopped);
+    }
+
+    define_windows_service!(ffi_service_main, service_main);
+
+    pub fn run() -> i32 {
+        match service_dispatcher::start("agent-vault", ffi_service_main) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("agent-vault-daemon: could not start the service dispatcher: {error}");
+                1
+            }
+        }
+    }
 }
 
 #[cfg(all(test, windows))]

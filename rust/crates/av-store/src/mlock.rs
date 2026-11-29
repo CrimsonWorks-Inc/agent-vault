@@ -357,7 +357,7 @@ pub mod winacl {
         })
     }
 
-    /// Read the owner of an existing ordinary directory without following its final link.
+    /// Read a validated directory’s owner without following its final component.
     pub fn directory_owner(path: &Path) -> Option<String> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -368,10 +368,9 @@ pub mod winacl {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .ok()?;
-        let meta = file.metadata().ok()?;
-        (meta.is_dir() && !crate::platform::is_link(&meta))
-            .then(|| owner_of(&file))
-            .flatten()
+        // The caller checks the path type separately. An owner can read the
+        // descriptor even when the file DACL grants no attribute access.
+        owner_of(&file)
     }
 
     fn owner_of(file: &std::fs::File) -> Option<String> {

@@ -250,7 +250,7 @@ fn is_windows_reparse_point(path: &Path) -> bool {
 pub fn append_line_exclusive(path: &Path, line: &str) -> Result<(), FileError> {
     let shown = path.display().to_string();
     #[cfg(windows)]
-    if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
+    if is_windows_reparse_point(path) {
         return Err(FileError::NotRegular(format!(
             "{shown} is not a regular file"
         )));

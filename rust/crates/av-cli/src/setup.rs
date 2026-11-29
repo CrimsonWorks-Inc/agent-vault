@@ -2366,14 +2366,7 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     rollback.service = Some(service);
     let service_sid = service_sid("agent-vault")
         .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
-    let has_data = win_existing_dir(
-        data_root,
-        &[
-            ("S-1-5-18", WIN_FULL, 3),
-            ("S-1-5-32-544", WIN_FULL, 0),
-            (&service_sid, WIN_READ_EXECUTE, 0),
-        ],
-    )?;
+    let has_data = win_existing_dir(data_root, &win_data_aces(&service_sid))?;
     let has_vault = has_data && win_existing_dir(&vault, &win_vault_aces(&service_sid))?;
     create_secured_dir(&root, WIN_INSTALL_DACL)?;
     rollback.root = Some(root.clone());
@@ -2459,6 +2452,15 @@ const WIN_INSTALL_ACES: [(&str, u32, u8); 3] = [
 ];
 
 #[cfg(windows)]
+fn win_data_aces(service_sid: &str) -> [(&str, u32, u8); 3] {
+    [
+        ("S-1-5-18", WIN_FULL, 3),
+        ("S-1-5-32-544", WIN_FULL, 0),
+        (service_sid, WIN_READ_EXECUTE, 0),
+    ]
+}
+
+#[cfg(windows)]
 fn win_vault_aces(service_sid: &str) -> [(&str, u32, u8); 2] {
     [("S-1-5-18", WIN_FULL, 3), (service_sid, WIN_FULL, 3)]
 }
@@ -2472,12 +2474,19 @@ fn win_vault_dacl(service_sid: &str) -> String {
 fn win_existing_dir(path: &Path, aces: &[(&str, u32, u8)]) -> Result<bool, Die> {
     use av_store::mlock::winacl::{dacl_matches_aces, directory_owner};
     match std::fs::symlink_metadata(path) {
-        Ok(meta)
-            if meta.is_dir()
-                && !av_store::platform::is_link(&meta)
-                && directory_owner(path).as_deref() == Some("S-1-5-32-544")
-                && dacl_matches_aces(path, aces)? =>
-        {
+        Ok(meta) if meta.is_dir() && !av_store::platform::is_link(&meta) => {
+            if directory_owner(path).as_deref() != Some("S-1-5-32-544") {
+                return Err(Die::msg(format!(
+                    "refusing an untrusted existing directory at {}: expected Administrators ownership",
+                    path.display()
+                )));
+            }
+            if !dacl_matches_aces(path, aces)? {
+                return Err(Die::msg(format!(
+                    "refusing an untrusted existing directory at {}: unexpected DACL",
+                    path.display()
+                )));
+            }
             Ok(true)
         }
         Ok(_) => Err(Die::msg(format!(
@@ -2725,6 +2734,17 @@ fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
             "run uninstall from the extracted release, outside the installed tree",
         ));
     }
+    let has_install = win_existing_dir(&root, &WIN_INSTALL_ACES)?;
+    let delete_vault = if purge {
+        let sid = av_store::mlock::winacl::service_sid("agent-vault")?;
+        let data_root = vault
+            .parent()
+            .ok_or_else(|| Die::msg("invalid system vault path"))?;
+        win_existing_dir(data_root, &win_data_aces(&sid))?
+            && win_existing_dir(&vault, &win_vault_aces(&sid))?
+    } else {
+        false
+    };
     use windows_service::service::ServiceAccess;
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
     use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
@@ -2744,18 +2764,11 @@ fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
         Err(error) => return Err(win_service_error(error)),
     }
     step(ctx, "removed the service agent-vault");
-    if purge {
-        match std::fs::symlink_metadata(&vault) {
-            Ok(meta) if av_store::platform::is_link(&meta) => {
-                return Err(Die::msg("the vault directory is a reparse point"));
-            }
-            Ok(_) => std::fs::remove_dir_all(&vault)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Die::from(error)),
-        }
+    if delete_vault {
+        std::fs::remove_dir_all(&vault)?;
         step(ctx, "deleted the vault and every credential in it");
     }
-    if root.exists() {
+    if has_install {
         std::fs::remove_dir_all(&root)?;
     }
     step(ctx, "removed the install tree");
@@ -2817,6 +2830,46 @@ fn an_untrusted_existing_install_directory_is_refused() {
     assert!(!win_existing_dir(&dir.path().join("missing"), &[]).unwrap());
     assert!(matches!(win_existing_dir(dir.path(), &[]), Err(error)
         if error.message.contains("untrusted existing directory")));
+
+    let link = dir.path().join("junction");
+    let cmd = win_tool("cmd.exe").unwrap();
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(dir.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(matches!(win_existing_dir(&link, &[]), Err(error)
+        if error.message.contains("untrusted existing directory")));
+    std::fs::remove_dir(link).unwrap();
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn retained_directories_require_both_a_trusted_owner_and_exact_access() {
+    use av_store::mlock::winacl::{create_secured_dir, current_user_sid};
+    if !is_root() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let owner = current_user_sid().unwrap();
+    let planted = temp.path().join("planted");
+    create_secured_dir(
+        &planted,
+        &format!("O:{owner}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"),
+    )
+    .unwrap();
+    assert!(
+        matches!(win_existing_dir(&planted, &WIN_INSTALL_ACES), Err(error)
+        if error.message.contains("expected Administrators ownership"))
+    );
+    let protected = temp.path().join("protected");
+    create_secured_dir(&protected, WIN_INSTALL_DACL).unwrap();
+    assert!(win_existing_dir(&protected, &WIN_INSTALL_ACES).unwrap());
+    assert!(matches!(win_existing_dir(&protected, &[]), Err(error)
+        if error.message.contains("unexpected DACL")));
 }
 
 #[cfg(all(windows, test))]
