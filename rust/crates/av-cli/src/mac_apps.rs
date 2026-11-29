@@ -842,6 +842,15 @@ mod tests {
 
     const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    /// hdiutil now and then fails to make or attach an image while other
+    /// images are being made and attached, which the tests that install a
+    /// real .dmg do in parallel. They take turns.
+    #[cfg(target_os = "macos")]
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static HDIUTIL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        HDIUTIL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn the_release_names_and_urls_are_this_version() {
         assert_eq!(
@@ -1102,16 +1111,25 @@ mod tests {
             fs::write(&exe, bytes).unwrap();
         }
         let dmg = dir.join(format!("{id}-{version}-{tamper}.dmg"));
-        let create: [&OsStr; 7] = [
+        let create: [&OsStr; 8] = [
             "create".as_ref(),
             "-quiet".as_ref(),
+            "-ov".as_ref(),
             "-srcfolder".as_ref(),
             stage.as_os_str(),
             "-format".as_ref(),
             "UDZO".as_ref(),
             dmg.as_os_str(),
         ];
-        assert!(run_quiet("/usr/bin/hdiutil", &create));
+        // hdiutil still fails on a busy machine now and then; a release's
+        // .dmg is made once, by CI, so only this stand-in tries again.
+        let made = (0..3).any(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            run_quiet("/usr/bin/hdiutil", &create)
+        });
+        assert!(made, "hdiutil create failed three times");
         dmg
     }
 
@@ -1120,6 +1138,7 @@ mod tests {
     /// nothing left beside it.
     #[cfg(target_os = "macos")]
     fn installs_only_once_every_check_passes(p: &Product) {
+        let _turn = one_at_a_time();
         let scratch = Scratch::new().unwrap();
         let good = fake_dmg(p, &scratch.0, p.bundle_id, VERSION, false);
         let older = fake_dmg(p, &scratch.0, p.bundle_id, "0.0.1", false);
@@ -1298,6 +1317,7 @@ mod tests {
     #[test]
     fn an_open_browser_is_not_replaced() {
         use std::os::unix::process::CommandExt;
+        let _turn = one_at_a_time();
         let scratch = Scratch::new().unwrap();
         let good = fake_dmg(&BROWSER, &scratch.0, BROWSER.bundle_id, VERSION, false);
         let sums = format!(
