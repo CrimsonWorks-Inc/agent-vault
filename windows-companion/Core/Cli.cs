@@ -21,7 +21,7 @@ public sealed partial class Cli : IDisposable
     private static (string? Path, Reach Reach) FindExecutable()
     {
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        if (Path.IsPathFullyQualified(programFiles))
+        if (ProcessPolicy.LocalPath(programFiles))
         {
             var installed = Path.Combine(programFiles, "agent-vault", "bin", "agent-vault.exe");
             if (File.Exists(installed)) return Check(installed);
@@ -30,7 +30,7 @@ public sealed partial class Cli : IDisposable
         foreach (var entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
         {
             var directory = entry.Trim().Trim('"');
-            if (!Path.IsPathFullyQualified(directory)) continue;
+            if (!ProcessPolicy.LocalPath(directory)) continue;
             var candidate = Path.Combine(directory, "agent-vault.exe");
             if (File.Exists(candidate)) return Check(candidate);
         }

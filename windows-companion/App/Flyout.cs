@@ -35,6 +35,7 @@ internal sealed class Flyout : Window
     private bool notifications, login, blocked;
     private string page = "";
     private string? detail;
+    private IntPtr previousForeground;
     private readonly Dictionary<string, string> pageFocus = new();
     private (VaultAction Action, string Title, string Text)? confirmation;
 
@@ -156,7 +157,11 @@ internal sealed class Flyout : Window
             if (args.Key != System.Windows.Input.Key.Escape) return;
             args.Handled = true;
             if (confirmation is not null) CancelConfirmation();
-            else Dismiss();
+            else
+            {
+                Dismiss();
+                TaskbarPlacement.RestoreFocus(previousForeground);
+            }
         };
         Deactivated += (_, _) => { if (confirmation is null && IsVisible) Dismiss(); };
         Closing += (_, args) => { args.Cancel = true; Dismiss(); };
@@ -391,6 +396,7 @@ internal sealed class Flyout : Window
     {
         if (!IsVisible)
         {
+            previousForeground = TaskbarPlacement.Foreground();
             var (area, edge, scale) = TaskbarPlacement.Anchor();
             Height = Math.Min(536, (area.Height - 24) / scale);
             Width = Math.Min(414, (area.Width - 24) / scale);
@@ -480,6 +486,12 @@ internal static class TaskbarPlacement
     public static void Position(IntPtr handle, int x, int y, int width, int height) =>
         _ = SetWindowPos(handle, IntPtr.Zero, x, y, width, height, 0x14);
 
+    public static IntPtr Foreground() => GetForegroundWindow();
+    public static void RestoreFocus(IntPtr handle)
+    {
+        if (handle != IntPtr.Zero) _ = SetForegroundWindow(handle);
+    }
+
     public static void Frame(IntPtr handle, bool dark)
     {
         var immersive = dark ? 1 : 0;
@@ -509,5 +521,7 @@ internal static class TaskbarPlacement
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point, uint flags);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int kind, out uint x, out uint y);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 }

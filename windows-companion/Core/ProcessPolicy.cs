@@ -36,10 +36,13 @@ internal static class ProcessPolicy
             var file = new FileInfo(path);
             var folder = file.Directory!;
             for (DirectoryInfo? directory = folder; directory is not null; directory = directory.Parent)
+            {
                 if ((directory.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if (!TrustedAcl(directory.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
+                    protectReplacementOnly: directory != folder)) return false;
+            }
             return (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                TrustedAcl(file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)) &&
-                TrustedAcl(folder.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
+                TrustedAcl(file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -48,14 +51,15 @@ internal static class ProcessPolicy
     }
 
     [SupportedOSPlatform("windows")]
-    internal static bool TrustedAcl(FileSystemSecurity security)
+    internal static bool TrustedAcl(FileSystemSecurity security, bool protectReplacementOnly = false)
     {
         static bool Administrator(IdentityReference? identity) => identity?.Value is
             "S-1-5-32-544" or "S-1-5-18" or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
         if (!Administrator(security.GetOwner(typeof(SecurityIdentifier)))) return false;
-        const uint write = (uint)(FileSystemRights.Write | FileSystemRights.Delete |
+        const uint replace = (uint)(FileSystemRights.Delete |
             FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership)
-            | 0x50000000; // GENERIC_WRITE and GENERIC_ALL
+            | 0x10000000; // GENERIC_ALL
+        var write = protectReplacementOnly ? replace : replace | (uint)FileSystemRights.Write | 0x40000000; // GENERIC_WRITE
         var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
         if (descriptor.DiscretionaryAcl is not { } acl) return false;
         foreach (GenericAce entry in acl)
@@ -66,6 +70,14 @@ internal static class ProcessPolicy
                 ((uint)ace.AccessMask & write) != 0 && !Administrator(ace.SecurityIdentifier)) return false;
         }
         return true;
+    }
+
+    internal static bool LocalPath(string directory)
+    {
+        if (!Path.IsPathFullyQualified(directory)) return false;
+        var root = Path.GetPathRoot(directory);
+        return root is { Length: 3 } && char.IsAsciiLetter(root[0]) && root[1] == ':' &&
+            new DriveInfo(root).DriveType == DriveType.Fixed;
     }
 }
 

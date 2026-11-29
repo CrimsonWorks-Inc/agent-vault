@@ -53,6 +53,29 @@ public class ReviewParityTests
     }
 
     [Fact]
+    public void ClosingTheJobTerminatesItsChild()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var shell = Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe");
+        var info = new ProcessStartInfo(shell) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30" })
+            info.ArgumentList.Add(argument);
+        ProcessPolicy.ApplyEnvironment(info);
+        using var child = Process.Start(info)!;
+        try
+        {
+            using (var job = new ChildJob())
+                Assert.True(job.Add(child));
+            Assert.True(child.WaitForExit(5000), "Closing the job should stop a running child.");
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
     public void AProposedKeyCarriesItsNameAndOnlyUnchangedHosts()
     {
         var pending = Assert.Single(Model.ReadPending(Json("""
