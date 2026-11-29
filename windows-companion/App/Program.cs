@@ -31,6 +31,16 @@ internal static class Program
         if (!first) return;
         using var companion = new TrayCompanion(app);
         app.Startup += (_, _) => companion.Start();
+        if (args is ["--smoke-tray"])
+        {
+            var smoke = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            smoke.Tick += (_, _) =>
+            {
+                smoke.Stop();
+                app.Shutdown();
+            };
+            smoke.Start();
+        }
         app.Run();
     }
 }

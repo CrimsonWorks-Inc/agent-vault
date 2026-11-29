@@ -19,9 +19,9 @@ internal static class NativeToastPreview
             return;
         }
         using var toast = new Toasts(() => { });
-        if (toast.Blocked)
+        if (toast.AvailabilityProblem is { } problem)
         {
-            Record(directory, "Windows did not enable toast notifications in this session.");
+            Record(directory, problem);
             return;
         }
         toast.Post(notice);

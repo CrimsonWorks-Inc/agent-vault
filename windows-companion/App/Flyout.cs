@@ -47,7 +47,9 @@ internal sealed class Flyout : Window
         AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
         root.Children.Add(feedback);
         root.Children.Add(new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        Content = new Border { Padding = new Thickness(16, 12, 16, 12), Child = root };
+        var frame = new Border { Padding = new Thickness(16, 12, 16, 12), Child = root };
+        frame.SetResourceReference(Border.BackgroundProperty, "FlyoutBackground");
+        Content = frame;
         PreviewKeyDown += (_, args) =>
         {
             if (args.Key != System.Windows.Input.Key.Escape) return;

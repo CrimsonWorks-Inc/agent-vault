@@ -41,6 +41,7 @@ internal sealed class Toasts : IDisposable
     private static readonly Guid ActivationId = new("E9A9420C-D013-4C43-803D-05D5D99A1B9E");
     private readonly ToastNotifier? notifier;
     private readonly uint registration;
+    private readonly string? registrationProblem;
 
     public Toasts(Action showFlyout)
     {
@@ -56,15 +57,25 @@ internal sealed class Toasts : IDisposable
             Marshal.ThrowExceptionForHR(CoRegisterClassObject(ref id, new ToastClassFactory(showFlyout), 4, 1, out registration));
             notifier = ToastNotificationManager.CreateToastNotifier(Id);
         }
-        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or SecurityException) { }
+        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or SecurityException)
+        {
+            registrationProblem = $"Toast registration failed ({error.GetType().Name}, 0x{error.HResult:X8}).";
+        }
     }
 
-    public bool Blocked
+    public bool Blocked => AvailabilityProblem is not null;
+
+    internal string? AvailabilityProblem
     {
         get
         {
-            try { return notifier?.Setting != NotificationSetting.Enabled; }
-            catch (COMException) { return true; }
+            if (registrationProblem is not null) return registrationProblem;
+            try
+            {
+                var setting = notifier?.Setting;
+                return setting == NotificationSetting.Enabled ? null : $"Windows notification setting: {setting}.";
+            }
+            catch (COMException error) { return $"Windows could not read notification settings (0x{error.HResult:X8})."; }
         }
     }
 

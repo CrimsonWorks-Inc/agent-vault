@@ -14,6 +14,7 @@ permissions:
 jobs:
   companion:
     runs-on: windows-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: windows-companion
@@ -33,6 +34,11 @@ jobs:
           name: agent-vault-companion-windows-x64
           path: windows-companion/publish/agent-vault-companion.exe
           if-no-files-found: error
+      - name: Smoke-test the published tray app
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath ./publish/agent-vault-companion.exe -ArgumentList '--smoke-tray' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
       - name: Render the flyout and toast content
         shell: pwsh
         run: |
