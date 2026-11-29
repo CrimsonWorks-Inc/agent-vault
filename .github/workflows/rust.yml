@@ -61,7 +61,7 @@ jobs:
         run: AV_IMPL=rust AV_REQUIRE_IMPL=1 npm run conformance
 
       - name: Windows archive and smoke test
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled()
         working-directory: .
         shell: pwsh
         run: |

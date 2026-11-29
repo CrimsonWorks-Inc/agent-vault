@@ -1215,3 +1215,17 @@ from = '            let mut aces = String::from("(A;OICI;FA;;;SY)");'
 to = '            let mut aces = String::from("(A;OICI;FA;;;SY)(A;;FA;;;BU)");'
 test = "an_owner_only_dacl_admits_the_owner_and_refuses_another_sid"
 target = "windows"
+
+
+[[mutation]]
+name = "the daemon cannot lock the master key on Windows"
+file = "src/mlock.rs"
+from = '''    let rc = unsafe {
+        windows_sys::Win32::System::Memory::VirtualLock(
+            buf.as_mut_ptr().cast::<std::ffi::c_void>(),
+            buf.len(),
+        )
+    };'''
+to = '    let rc = 0;'
+test = "virtual_lock_locks_and_unlocks_a_buffer"
+target = "windows"

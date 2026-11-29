@@ -554,18 +554,11 @@ pub fn effective_uid() -> u32 {
     }
 }
 
-/// No umask exists on Windows; the pipe DACL does this job. Runs `f`.
-#[cfg(windows)]
-pub fn with_umask<T>(_mask: u32, f: impl FnOnce() -> T) -> T {
-    f()
-}
-
 /// Best-effort crash hygiene: no error dialogs and no crash dump offering
-/// for the daemon process. `SetErrorMode` covers the process; Windows
-/// Error Reporting exclusions need a registry step the installer owns.
+/// for the daemon process. Windows Error Reporting exclusions apply to the
+/// account running the daemon.
 #[cfg(windows)]
 pub fn disable_core_dumps() -> std::io::Result<()> {
-    // SAFETY: SetErrorMode takes plain flags and returns the old mode.
     use windows_sys::Win32::System::Diagnostics::Debug::{
         SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
     };
@@ -586,15 +579,6 @@ pub fn disable_core_dumps() -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// A pipe handle's client identity is its process's user SID: there is no
-/// gid on Windows, so this keeps the Unix return shape unused there.
-#[cfg(windows)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PipePeer {
-    /// The client's user SID string.
-    pub sid: String,
 }
 
 #[cfg(all(test, windows))]

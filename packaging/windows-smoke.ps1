@@ -55,6 +55,7 @@ $upstream = Start-Job -ArgumentList $fixtureValue -ScriptBlock {
         $request = $listener.GetContext()
         $ok = $request.Request.Url.AbsolutePath -eq '/probe' -and $request.Request.Headers['x-smoke'] -eq $fixtureValue
         $request.Response.StatusCode = if ($ok) { 200 } else { 403 }
+        $request.Response.ContentType = 'text/plain'
         $bytes = [System.Text.Encoding]::UTF8.GetBytes('vault-smoke')
         $request.Response.OutputStream.Write($bytes)
         $request.Response.Close()
@@ -74,6 +75,10 @@ try {
     $browser = Invoke-RestMethod 'http://127.0.0.1:7413/iolite.json'
     if (!$browser.ca_der_base64 -or $browser.proxy -ne 'http://127.0.0.1:7413') { throw 'Browser discovery did not return the expected proxy and CA' }
     Write-Host 'Dev control pipe, passphrase, credential, session, gateway and browser discovery passed'
+} catch {
+    # Startup diagnostics have no request bodies or credential values.
+    if (Test-Path "$stage/daemon.err") { Get-Content "$stage/daemon.err" }
+    throw
 } finally {
     if (!$daemon.HasExited) { Stop-Process -Id $daemon.Id -Force }
     $daemon.WaitForExit()
@@ -81,28 +86,35 @@ try {
 }
 
 Remove-Item Env:AGENT_VAULT_DIR,Env:AV_VAULT_DIR,Env:AV_PIPE,Env:AV_PORT
-$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $program = "$env:ProgramFiles/agent-vault"
-$vault = "$env:ProgramData/agent-vault/vault"
+$testUser = 'av-smoke-enrolled'
+$user = "$env:COMPUTERNAME\$testUser"
+$testPassword = [guid]::NewGuid().ToString() + 'aA0!'
+$securePassword = ConvertTo-SecureString $testPassword -AsPlainText -Force
+New-LocalUser -Name $testUser -Password $securePassword | Out-Null
+$credential = [pscredential]::new($user, $securePassword)
+$powershell = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
 try {
     $null = Invoke-Vault @('system-setup','install','--user',$user,'--dry-run')
     & $cli system-setup install --user $user
     if ($LASTEXITCODE -ne 0) { throw 'The privileged setup failed' }
+    (Get-Service agent-vault).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
     $service = Get-CimInstance Win32_Service -Filter "Name = 'agent-vault'"
     if ($service.StartName -ne 'NT SERVICE\agent-vault' -or $service.State -ne 'Running') { throw 'The SCM did not start the virtual account service' }
-    $script:cli = "$program/bin/agent-vault.exe"
-    $null = Wait-Status
     if ((Get-Acl $program).Owner -notmatch 'Administrators$') { throw 'Administrators do not own the installed tree' }
 
-    # SYSTEM reads the vault ACL without taking ownership or modifying it.
-    $testUser = 'av-smoke-other'
-    $testPassword = [guid]::NewGuid().ToString() + 'aA0!'
-    $securePassword = ConvertTo-SecureString $testPassword -AsPlainText -Force
-    New-LocalUser -Name $testUser -Password $securePassword | Out-Null
-    try {
-        $credential = [pscredential]::new("$env:COMPUTERNAME\$testUser", $securePassword)
-        $probe = @'
+    # Standard enrolled user can authenticate the service while the vault
+    # directory remains inaccessible to the same token.
+    $probe = @'
+$env:AGENT_VAULT_ALLOW_ROOT = $null
+$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 4 }
+$cli = "$env:ProgramFiles/agent-vault/bin/agent-vault.exe"
+$result = & $cli --json status
+if ($LASTEXITCODE -ne 0) { exit 3 }
 try {
+    $null = ConvertFrom-Json $result -ErrorAction Stop
     [void][System.IO.Directory]::GetFileSystemEntries("$env:ProgramData/agent-vault/vault")
     exit 1
 } catch [System.UnauthorizedAccessException] {
@@ -111,12 +123,38 @@ try {
     exit 2
 }
 '@
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
-        $check = Start-Process "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -Credential $credential -WorkingDirectory $env:SystemRoot -ArgumentList '-NoProfile','-EncodedCommand',$encoded -Wait -PassThru
-        if ($check.ExitCode -ne 0) { throw "Standard-user vault denial failed ($($check.ExitCode))" }
-    } finally { Remove-LocalUser -Name $testUser }
-    Write-Host 'SCM service, installed CLI and standard-user vault denial passed'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+    $check = Start-Process $powershell -Credential $credential -LoadUserProfile -WorkingDirectory $env:SystemRoot -ArgumentList '-NoProfile','-EncodedCommand',$encoded -Wait -PassThru
+    if ($check.ExitCode -ne 0) { throw "Enrolled standard-user control or vault denial failed ($($check.ExitCode))" }
+
+    # Read the vault DACL as SYSTEM without taking ownership or rewriting it.
+    $aclProbe = @'
+$ErrorActionPreference = 'Stop'
+$acl = Get-Acl "$env:ProgramData/agent-vault/vault"
+$service = [System.Security.Principal.NTAccount]::new('NT SERVICE\agent-vault')
+$sid = $service.Translate([System.Security.Principal.SecurityIdentifier]).Value
+$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2) { exit 1 }
+if (@($rules | Where-Object { $_.IdentityReference.Value -notin @('S-1-5-18', $sid) -or $_.AccessControlType -ne 'Allow' }).Count) { exit 2 }
+exit 0
+'@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($aclProbe))
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -EncodedCommand $encoded"
+    $taskName = 'agent-vault-smoke-acl'
+    Register-ScheduledTask -TaskName $taskName -Action $action -User 'SYSTEM' -RunLevel Highest | Out-Null
+    try {
+        $before = (Get-ScheduledTaskInfo -TaskName $taskName).LastRunTime
+        Start-ScheduledTask -TaskName $taskName
+        for ($i = 0; $i -lt 50; $i++) {
+            Start-Sleep -Milliseconds 200
+            $info = Get-ScheduledTaskInfo -TaskName $taskName
+            if ($info.LastRunTime -gt $before -and (Get-ScheduledTask -TaskName $taskName).State -eq 'Ready') { break }
+        }
+        if ($info.LastRunTime -eq $before -or $info.LastTaskResult -ne 0) { throw "Service vault DACL verification failed ($($info.LastTaskResult))" }
+    } finally { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
+    Write-Host 'SCM service, enrolled standard-user control and vault DACL passed'
 } finally {
     & "$stage/bin/agent-vault.exe" system-setup uninstall
+    Remove-LocalUser -Name $testUser
     Remove-Item -Recurse -Force $stage
 }

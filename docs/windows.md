@@ -33,8 +33,10 @@ Download `install.ps1` from the [release page](https://github.com/CrimsonWorks-I
 review it, and run it from a normal PowerShell. It downloads the archive and
 checks SHA256SUMS. If GitHub CLI is available, it also verifies build
 provenance. It requests UAC for setup and enrols your original Windows
-account. Add `-DryRun` to see the setup plan without writing the install tree
-or registering the service.
+account. The first elevated run depends on the integrity of the downloaded
+installer and extracted binaries. Keep them in a directory you control and
+verify the release before elevating. Add `-DryRun` to see the setup plan
+without writing the install tree or registering the service.
 
 For a manual install, verify the ZIP with `Get-FileHash -Algorithm SHA256`
 against the matching SHA256SUMS entry. Extract it into a directory you trust.
@@ -76,4 +78,5 @@ PowerShell where you will use the CLI. Only one Windows SID is enrolled.
 8. In an elevated PowerShell, run
    `& '.\bin\agent-vault.exe' system-setup uninstall` from the extracted
    ZIP. The service and installed binaries should be removed. Vault files
-   are retained unless you pass `--purge`, which permanently deletes them.
+   are retained. An administrator who changes ownership and permissions can
+   remove them separately.

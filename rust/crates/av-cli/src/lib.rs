@@ -1454,6 +1454,15 @@ fn help_text(ctx: &Context) -> String {
 /// How the reader is invoking this CLI, so printed commands can be pasted
 /// (`agent-vault`, `av`, or the full path). Ports `cliInvocation()` in
 /// `src/cli/index.js`.
+#[cfg(windows)]
+pub fn cli_invocation() -> String {
+    // MCP clients can launch from a different working directory or PATH.
+    std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "agent-vault.exe".to_string())
+}
+
+#[cfg(unix)]
 pub fn cli_invocation() -> String {
     let argv0 = std::env::args().next().unwrap_or_default();
     let base = argv0.rsplit('/').next().unwrap_or("");
