@@ -121,10 +121,10 @@ if ($account.SID -notin $members.SID) {
 }
 $powershell = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
 function Invoke-ScheduledProbe {
-    param([string]$Name, $Principal, [string]$Script)
+    param([string]$Name, [hashtable]$Identity, [string]$Script)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
     $action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -EncodedCommand $encoded"
-    Register-ScheduledTask -TaskName $Name -Action $action -Principal $Principal | Out-Null
+    Register-ScheduledTask -TaskName $Name -Action $action @Identity | Out-Null
     try {
         $before = (Get-ScheduledTaskInfo -TaskName $Name).LastRunTime
         Start-ScheduledTask -TaskName $Name
@@ -177,8 +177,36 @@ try {
     exit 2
 }
 '@
-    $standardUser = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
-    Invoke-ScheduledProbe 'agent-vault-smoke-standard-user' $standardUser $probe
+    # A full local logon gives the probe an actual standard-user token.
+    # Direct process launch can be unavailable in a runner service session.
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probe))
+    $start = [System.Diagnostics.ProcessStartInfo]::new($powershell)
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $env:SystemRoot
+    $start.UserName = $testUser
+    $start.Domain = $env:COMPUTERNAME
+    $start.Password = $securePassword
+    $start.ArgumentList.Add('-NoProfile')
+    $start.ArgumentList.Add('-EncodedCommand')
+    $start.ArgumentList.Add($encoded)
+    $check = $null
+    try { $check = [System.Diagnostics.Process]::Start($start) }
+    catch { Write-Host 'Direct alternate-user launch is unavailable, using Task Scheduler' }
+    if ($check) {
+        try {
+            if (!$check.WaitForExit(30000)) {
+                $check.Kill()
+                throw 'The standard-user probe timed out'
+            }
+            if ($check.ExitCode -ne 0) { throw "Standard-user probe failed ($($check.ExitCode))" }
+        } finally { $check.Dispose() }
+    } else {
+        Invoke-ScheduledProbe 'agent-vault-smoke-standard-user' @{
+            User = $user
+            Password = $testPassword
+            RunLevel = 'Limited'
+        } $probe
+    }
 
     # Read the vault DACL as SYSTEM without taking ownership or rewriting it.
     $aclProbe = @'
@@ -192,7 +220,7 @@ if (@($rules | Where-Object { $_.IdentityReference.Value -notin @('S-1-5-18', $s
 exit 0
 '@
     $system = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    Invoke-ScheduledProbe 'agent-vault-smoke-acl' $system $aclProbe
+    Invoke-ScheduledProbe 'agent-vault-smoke-acl' @{Principal = $system} $aclProbe
     Write-Host 'SCM service, enrolled standard-user control and vault DACL passed'
 } finally {
     & "$stage/bin/agent-vault.exe" system-setup uninstall

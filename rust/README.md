@@ -23,8 +23,9 @@ cargo xtask mutation        # see below
 
 `.cargo/config.toml` limits builds to two jobs, because the development
 machine is short on memory. Run one cargo command at a time per worktree.
-CI (`.github/workflows/rust.yml`) runs fmt, clippy, test and deny on Linux
-and macOS.
+CI (`.github/workflows/rust.yml`) runs fmt, clippy, test and deny on Linux,
+macOS and Windows. It also runs the Unix conformance suite and builds and
+smoke-tests the [Windows release archive](../docs/windows.md).
 
 ## Crate layout
 
@@ -41,8 +42,8 @@ Dependencies come only from `[workspace.dependencies]` in `Cargo.toml`, which
 is the PLAN's approved list; ask the coordinator before adding one.
 
 `unsafe` is forbidden everywhere except two small, commented modules:
-`av_store::mlock` (locking the VMK in memory) and `av_daemon::peercred`
-(socket peer credentials).
+`av_store::mlock` (memory locking and Windows file security) and
+`av_daemon::peercred` (Unix peer credentials and Windows named pipes).
 
 ## The database
 
