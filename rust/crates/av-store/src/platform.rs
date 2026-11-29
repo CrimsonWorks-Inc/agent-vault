@@ -48,8 +48,13 @@ pub fn create_dir_private(path: &Path) -> std::io::Result<()> {
     {
         std::fs::create_dir_all(path)?;
     }
-    let _ = set_dir_private(path);
-    Ok(())
+    #[cfg(unix)]
+    {
+        let _ = set_dir_private(path);
+        Ok(())
+    }
+    #[cfg(windows)]
+    set_dir_private(path)
 }
 
 /// Apply the private-file options to an open-options builder: mode 0600 and
@@ -63,7 +68,8 @@ pub fn open_options_private(opts: &mut std::fs::OpenOptions) -> &mut std::fs::Op
     }
     #[cfg(windows)]
     {
-        opts
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
     }
 }
 

@@ -1,3 +1,5 @@
+#![cfg(unix)] // Exercises Unix socket closure and descriptor behavior.
+
 //! A watcher that goes away frees its slot on the notify stream at once,
 //! not at the next frame (`res.on('close')` in `Notifier.subscribe`).
 

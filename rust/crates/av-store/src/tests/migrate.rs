@@ -432,6 +432,7 @@ fn a_vault_db_that_is_not_a_finished_migration_stays_an_error() {
     assert_eq!(listing(&to), before);
 }
 
+#[cfg(unix)] // Exercises Unix socket or filesystem mode semantics.
 #[test]
 fn migrate_refuses_while_the_js_daemon_runs_against_from_and_writes_nothing() {
     let js = js_vault("none");
@@ -564,6 +565,7 @@ fn a_migration_into_another_directory_brings_the_device_key_and_leaves_the_sourc
     assert!(!other.join("vault.db").exists());
 }
 
+#[cfg(unix)] // Exercises Unix socket or filesystem mode semantics.
 #[test]
 fn a_running_js_daemon_is_detected_and_a_missing_vault_is_named() {
     let tmp = tempfile::tempdir().unwrap();

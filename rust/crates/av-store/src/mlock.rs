@@ -116,7 +116,7 @@ pub mod winacl {
                 n += 1;
             }
             let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-            windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+            windows_sys::Win32::Foundation::LocalFree(wide.cast());
             CloseHandle(token);
             Ok(sid)
         }
@@ -172,7 +172,7 @@ pub mod winacl {
                 n += 1;
             }
             let out = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-            windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+            windows_sys::Win32::Foundation::LocalFree(wide.cast());
             Ok(out)
         }
     }
@@ -224,7 +224,7 @@ pub mod winacl {
                 n += 1;
             }
             let out = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-            windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+            windows_sys::Win32::Foundation::LocalFree(wide.cast());
             Ok(out)
         }
     }
@@ -237,7 +237,6 @@ pub mod winacl {
         // SAFETY: the descriptor comes from the SDDL converter and is freed
         // with LocalFree; `name` outlives the SetNamedSecurityInfoW call.
         unsafe {
-            use windows_sys::Win32::Foundation::GetLastError;
             use windows_sys::Win32::Security::Authorization::{
                 ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
                 SE_FILE_OBJECT,
@@ -245,9 +244,9 @@ pub mod winacl {
             use windows_sys::Win32::Security::{
                 DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
             };
-            let mut aces = String::from("(A;;FA;;;SY)");
+            let mut aces = String::from("(A;OICI;FA;;;SY)");
             for s in sids {
-                aces.push_str(&format!("(A;;FA;;;{s})"));
+                aces.push_str(&format!("(A;OICI;FA;;;{s})"));
             }
             let sddl: Vec<u16> = format!("D:P{aces}").encode_utf16().chain([0]).collect();
             let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -266,7 +265,7 @@ pub mod winacl {
             // descriptor as the DACL source by reading it back.
             let mut present: i32 = 0;
             let mut defaulted: i32 = 0;
-            let mut dacl: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut dacl = std::ptr::null_mut();
             let grc = windows_sys::Win32::Security::GetSecurityDescriptorDacl(
                 sd,
                 &mut present,
@@ -274,7 +273,7 @@ pub mod winacl {
                 &mut defaulted,
             );
             if grc == 0 {
-                windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+                windows_sys::Win32::Foundation::LocalFree(sd.cast());
                 return Err(std::io::Error::last_os_error());
             }
             let name: Vec<u16> = path
@@ -289,16 +288,12 @@ pub mod winacl {
                 DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                dacl.cast(),
+                dacl,
                 std::ptr::null_mut(),
             );
-            windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+            windows_sys::Win32::Foundation::LocalFree(sd.cast());
             if rc != 0 {
-                return Err(std::io::Error::from_raw_os_error(if rc == 0 {
-                    GetLastError() as i32
-                } else {
-                    rc as i32
-                }));
+                return Err(std::io::Error::from_raw_os_error(rc as i32));
             }
             Ok(())
         }
@@ -365,12 +360,12 @@ pub mod winacl {
                     n += 1;
                 }
                 let s = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-                windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+                windows_sys::Win32::Foundation::LocalFree(wide.cast());
                 if s == sid {
                     found = true;
                 }
             }
-            windows_sys::Win32::System::Memory::LocalFree(sd.cast());
+            windows_sys::Win32::Foundation::LocalFree(sd.cast());
             Ok(found)
         }
     }

@@ -1,3 +1,5 @@
+#![cfg(unix)] // Exercises Unix installer, socket and executable contracts.
+
 //! Review probes (review-cli-1) that drive the built binaries.
 
 use assert_cmd::cargo::cargo_bin;

@@ -105,7 +105,7 @@ fn r1_owner_options_share_parser_and_direct_request_store_never_accepts_them() {
         let parsed = av_store::pending::parse_overrides(input.as_object().unwrap()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), want);
     }
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     let mut core = av_daemon::state::Core::new(vault);
     for p in [

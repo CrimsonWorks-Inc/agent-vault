@@ -708,9 +708,6 @@ pub struct DaemonOptions {
     /// Windows: the enrolled user's SID (counterpart of `enrolled_uid`).
     #[cfg(windows)]
     pub enrolled_sid: Option<String>,
-    /// Windows: every SID the pipe DACL admits (service, enrolled user).
-    #[cfg(windows)]
-    pub pipe_sids: Vec<String>,
     /// The trusted UI port.
     pub ui_port: u16,
     /// Extra trusted UI origins.
@@ -736,8 +733,6 @@ impl Default for DaemonOptions {
             pipe_name: None,
             #[cfg(windows)]
             enrolled_sid: None,
-            #[cfg(windows)]
-            pipe_sids: Vec::new(),
             ui_port: DEFAULT_UI_PORT,
             ui_origins: Vec::new(),
             pipeline: PipelineOptions::default(),
@@ -926,40 +921,30 @@ impl Daemon {
             }));
         }
         #[cfg(windows)]
-        {
-            let name = self
-                .opts
-                .pipe_name
-                .clone()
-                .unwrap_or_else(crate::peercred::pipe_name);
-            let mut sids = self.opts.pipe_sids.clone();
-            if let Ok(me) = crate::peercred::current_user_sid() {
-                if !sids.contains(&me) {
-                    sids.push(me);
-                }
+        if let Some(name) = self.opts.pipe_name.clone().or_else(|| {
+            self.opts
+                .socket_path
+                .as_deref()
+                .map(crate::peercred::pipe_for_path)
+        }) {
+            let me = crate::peercred::current_user_sid()?;
+            let enrolled = self.opts.enrolled_sid.clone().unwrap_or_else(|| me.clone());
+            let mut sids = vec![me];
+            if !sids.contains(&enrolled) {
+                sids.push(enrolled.clone());
             }
-            if let Some(e) = &self.opts.enrolled_sid {
-                if !sids.contains(e) {
-                    sids.push(e.clone());
-                }
-            }
-            match crate::listen::bind_pipe(&name, &sids) {
-                Ok(first) => {
-                    let me2 = self.clone();
-                    let enrolled = self.opts.enrolled_sid.clone();
-                    self.spawn_loop(crate::listen::serve_pipe(
-                        first,
-                        name,
-                        sids,
-                        enrolled,
-                        move |req| {
-                            let me2 = me2.clone();
-                            async move { me2.on_control(req).await }
-                        },
-                    ));
-                }
-                Err(e) => return Err(e),
-            }
+            let first = crate::listen::bind_pipe(&name, &sids)?;
+            let daemon = self.clone();
+            self.spawn_loop(crate::listen::serve_pipe(
+                first,
+                name,
+                sids,
+                enrolled,
+                move |req| {
+                    let daemon = daemon.clone();
+                    async move { daemon.on_control(req).await }
+                },
+            ));
         }
         let entries = self
             .shared

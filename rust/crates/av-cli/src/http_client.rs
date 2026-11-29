@@ -197,47 +197,15 @@ pub fn request_pipe(
     body: Option<&[u8]>,
     extra: &[(&str, &str)],
 ) -> std::io::Result<HttpResponse> {
-    use std::os::windows::io::AsRawHandle;
-    let mut stream = open_pipe(pipe)?;
-    let server_sid = av_daemon::peercred::pipe_server_sid(stream.as_raw_handle())
-        .map_err(std::io::Error::other)?;
-    let expected: Vec<String> = if crate::system_installed() {
-        vec![av_daemon::peercred::service_user_sid().map_err(std::io::Error::other)?]
-    } else {
-        vec![av_daemon::peercred::current_user_sid().map_err(std::io::Error::other)?]
-    };
-    if !expected.iter().any(|e| e == &server_sid) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the process behind the control pipe is not the agent-vault daemon; refusing to send anything",
-        ));
-    }
+    let mut stream = av_daemon::peercred::connect_pipe(pipe, &expected_server_sid()?)?;
     exchange(&mut stream, method, path, "localhost", body, extra)
 }
 
 #[cfg(windows)]
-fn open_pipe(pipe: &str) -> std::io::Result<std::fs::File> {
-    use std::os::windows::io::FromRawHandle;
-    // SAFETY: the handle comes from CreateFileW on the pipe and is owned
-    // by the returned File, which closes it on drop. This is the one
-    // Win32 call the CLI needs; it lives with the transport, and av-cli
-    // allows unsafe only in this module (see lib.rs).
-    unsafe {
-        let name: Vec<u16> = pipe.encode_utf16().chain([0]).collect();
-        let h = windows_sys::Win32::Storage::FileSystem::CreateFileW(
-            name.as_ptr(),
-            0xC000_0000,
-            0,
-            std::ptr::null_mut(),
-            3,
-            0x80,
-            std::ptr::null_mut(),
-        );
-        if h.is_null() || h as isize == -1 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(std::fs::File::from_raw_handle(
-            h as std::os::windows::io::RawHandle,
-        ))
+pub(crate) fn expected_server_sid() -> std::io::Result<String> {
+    if crate::system_installed() {
+        av_daemon::peercred::service_user_sid()
+    } else {
+        av_daemon::peercred::current_user_sid()
     }
 }

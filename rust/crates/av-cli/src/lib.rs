@@ -19,7 +19,6 @@ pub mod cli;
 pub mod commands;
 pub mod control_commands;
 pub mod files;
-#[allow(unsafe_code)]
 pub(crate) mod http_client;
 #[cfg(unix)]
 pub mod mac_apps;

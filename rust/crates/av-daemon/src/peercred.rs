@@ -226,7 +226,7 @@ fn sid_of_token(token: windows_sys::Win32::Foundation::HANDLE) -> std::io::Resul
             n += 1;
         }
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-        windows_sys::Win32::System::Memory::LocalFree(wide.cast());
+        windows_sys::Win32::Foundation::LocalFree(wide.cast());
         Ok(sid)
     }
 }
@@ -306,75 +306,133 @@ pub fn pipe_server_sid(handle: std::os::windows::io::RawHandle) -> std::io::Resu
     process_user_sid(pid)
 }
 
-/// A security descriptor for the control pipe, kept alive while the pipe
-/// instance exists. The DACL admits SYSTEM and each SID in `sids` only.
+/// Create a local, byte-mode control pipe with an explicit protected DACL.
 #[cfg(windows)]
-pub struct PipeSecurity {
-    sd: *mut std::ffi::c_void,
-    dacl: *mut std::ffi::c_void,
-}
+pub(crate) fn create_pipe(
+    name: &str,
+    sids: &[String],
+    first: bool,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
-#[cfg(windows)]
-impl PipeSecurity {
-    /// Build the descriptor for these SIDs.
-    pub fn new(sids: &[String]) -> std::io::Result<PipeSecurity> {
-        // SAFETY: the descriptor comes from the SDDL converter; the DACL
-        // pointer is read back from it and both live in this struct.
-        unsafe {
-            use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-            use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
-            let mut aces = String::from("(A;;GA;;;SY)");
-            for s in sids {
-                aces.push_str(&format!("(A;;GA;;;{s})"));
-            }
-            let sddl: Vec<u16> = format!("D:P{aces}").encode_utf16().chain([0]).collect();
-            let mut sd: *mut std::ffi::c_void = std::ptr::null_mut();
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                1,
-                &mut sd,
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            let mut present: i32 = 0;
-            let mut defaulted: i32 = 0;
-            let mut dacl: *mut std::ffi::c_void = std::ptr::null_mut();
-            if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 {
-                windows_sys::Win32::System::Memory::LocalFree(sd.cast());
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(PipeSecurity { sd, dacl })
+    validate_pipe_name(name)?;
+    // Only the daemon can create an instance. FILE_GENERIC_WRITE includes
+    // FILE_CREATE_PIPE_INSTANCE, so clients receive specific data rights.
+    let mut aces = String::new();
+    for (index, sid) in sids.iter().enumerate() {
+        if !sid.starts_with("S-1-") || !sid[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+            return Err(std::io::ErrorKind::InvalidInput.into());
         }
+        let access = if index == 0 { "GA" } else { "0x100003" };
+        aces.push_str(&format!("(A;;{access};;;{sid})"));
     }
-
-    /// The DACL pointer for `SECURITY_ATTRIBUTES`.
-    pub fn dacl_ptr(&self) -> *mut std::ffi::c_void {
-        self.dacl
-    }
-
-    /// A `SECURITY_ATTRIBUTES` pointing at this descriptor's DACL through a
-    /// fresh descriptor copy owned by the caller of the pipe create. Tokio
-    /// copies the attributes when it creates the pipe, so the returned
-    /// struct only needs to outlive that call.
-    pub fn security_attributes(&self) -> windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
-        windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>()
-                as u32,
-            lpSecurityDescriptor: self.sd,
+    let sddl: Vec<u16> = format!("D:P{aces}").encode_utf16().chain([0]).collect();
+    // SAFETY: the descriptor stays live through the create call, and this
+    // block frees the allocation returned by the SDDL converter.
+    unsafe {
+        let mut descriptor = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
             bInheritHandle: 0,
-        }
+        };
+        let result = tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(
+                name,
+                (&mut attrs as *mut SECURITY_ATTRIBUTES).cast(),
+            );
+        LocalFree(descriptor);
+        result
     }
 }
 
+/// Convert a filesystem endpoint used by an embedded daemon to a local pipe.
 #[cfg(windows)]
-impl Drop for PipeSecurity {
-    fn drop(&mut self) {
-        // SAFETY: `sd` came from the SDDL converter in `new`.
-        unsafe {
-            windows_sys::Win32::System::Memory::LocalFree(self.sd.cast());
-        }
+pub fn pipe_for_path(path: &std::path::Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let text = path.to_string_lossy();
+    if validate_pipe_name(&text).is_ok() {
+        return text.into_owned();
+    }
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hash);
+    format!("{DEFAULT_PIPE_NAME}-{:016x}", hash.finish())
+}
+
+#[cfg(windows)]
+fn validate_pipe_name(name: &str) -> std::io::Result<()> {
+    if !name
+        .to_ascii_lowercase()
+        .strip_prefix(r"\\.\pipe\")
+        .is_some_and(|suffix| !suffix.is_empty() && !suffix.contains(['\\', '\0']))
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_control_pipe(name: &str, flags: u32) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        SYNCHRONIZE,
+    };
+
+    validate_pipe_name(name)?;
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE)
+        .share_mode(0)
+        .custom_flags(flags | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+        .open(name)
+}
+
+#[cfg(windows)]
+fn verify_pipe_server(file: &std::fs::File, expected: &str) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    if pipe_server_sid(file.as_raw_handle())? != expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the process behind the control pipe is not the agent-vault daemon",
+        ));
+    }
+    Ok(())
+}
+
+/// Authenticate the pipe server before the caller can send an HTTP request.
+#[cfg(windows)]
+pub fn connect_pipe(name: &str, expected: &str) -> std::io::Result<std::fs::File> {
+    let file = open_control_pipe(name, 0)?;
+    verify_pipe_server(&file, expected)?;
+    Ok(file)
+}
+
+/// Authenticate an asynchronous control connection before returning it.
+#[cfg(windows)]
+pub fn connect_pipe_async(
+    name: &str,
+    expected: &str,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+    let file = open_control_pipe(name, FILE_FLAG_OVERLAPPED)?;
+    verify_pipe_server(&file, expected)?;
+    // SAFETY: the owned, overlapped pipe handle is transferred to Tokio.
+    unsafe {
+        tokio::net::windows::named_pipe::NamedPipeClient::from_raw_handle(file.into_raw_handle())
     }
 }
 
@@ -423,7 +481,7 @@ pub fn with_umask<T>(_mask: u32, f: impl FnOnce() -> T) -> T {
 pub fn disable_core_dumps() -> std::io::Result<()> {
     // SAFETY: SetErrorMode takes plain flags and returns the old mode.
     unsafe {
-        windows_sys::Win32::System::Threading::SetErrorMode(0x0001 | 0x0002 | 0x8000);
+        windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x0001 | 0x0002 | 0x8000);
     }
     Ok(())
 }
@@ -448,10 +506,24 @@ mod windows_tests {
         assert_eq!(process_user_sid(std::process::id()).unwrap(), sid);
     }
 
-    #[test]
-    fn a_pipe_security_descriptor_builds_for_one_sid() {
+    #[tokio::test]
+    async fn a_pipe_refuses_a_client_omitted_from_its_dacl() {
+        let name = format!(r"\\.\pipe\agent-vault-acl-{}", std::process::id());
+        let _server = create_pipe(&name, &["S-1-5-18".into()], true).unwrap();
+        assert_eq!(
+            open_control_pipe(&name, 0).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pipe_refuses_a_squatter_before_sending_data() {
+        let name = format!(r"\\.\pipe\agent-vault-squatter-{}", std::process::id());
         let sid = current_user_sid().unwrap();
-        let sec = PipeSecurity::new(&[sid]).unwrap();
-        assert!(!sec.dacl_ptr().is_null());
+        let _server = create_pipe(&name, &[sid], true).unwrap();
+        assert_eq!(
+            connect_pipe(&name, "S-1-5-18").unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(unix)] // Exercises Unix installer, socket and executable contracts.
+
 //! `write_all_mode` restores mode 0600 when the process umask would not.
 
 use std::os::unix::fs::PermissionsExt;

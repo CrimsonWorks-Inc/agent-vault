@@ -360,7 +360,7 @@ async fn pinning_child_client() {
  }).await.unwrap();
 }
 async fn trusted(root: &str, calls: Vec<Value>) -> Vec<Value> {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let ca = dir.path().join("ca.pem");
     let result = dir.path().join("result.json");
     std::fs::write(&ca, root).unwrap();
@@ -1079,7 +1079,7 @@ async fn ipv6_uses_ip_san_without_sni_and_still_checks_pins_and_host_before_http
     .unwrap();
 }
 async fn child_probe(call: &Value) -> Value {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     let url = url::Url::parse(call["url"].as_str().unwrap()).unwrap();
     let host = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap());
@@ -1188,7 +1188,7 @@ async fn real_probe_root_pin_needs_ca_trust_refuses_mismatch_and_persists_scrubb
 async fn child_gateway(call: &Value) -> Value {
     use av_core::secret::ExposeSecret;
     use av_daemon::pipeline::{GatewayRequest, Pipeline, PipelineOptions};
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut vault = av_store::vault::Vault::create(dir.path(), Default::default()).unwrap();
     let url = url::Url::parse(call["url"].as_str().unwrap()).unwrap();
     let host = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap());

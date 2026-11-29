@@ -1,3 +1,5 @@
+#![cfg(unix)] // Exercises Unix installer, socket and executable contracts.
+
 //! Behavior the JS CLI tests lock down, driven through the Rust binaries.
 //! Nothing here touches `/var/db/agent-vault` or a real vault: every path is
 //! a temp directory, and `AGENT_VAULT_DIR` is always set to one.

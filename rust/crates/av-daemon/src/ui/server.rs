@@ -106,6 +106,9 @@ const ASSET_BYTES_MAX: usize = 32 * 1024 * 1024;
 /// Construction options. Ports `new UiServer(socketPath, opts)`.
 #[derive(Debug, Clone, Default)]
 pub struct UiServerOptions {
+    /// Expected Windows control-pipe server SID. Defaults to the current user.
+    #[cfg(windows)]
+    pub server_sid: Option<String>,
     /// Port (0 picks one).
     pub port: u16,
     /// Idle exit; default [`IDLE_EXIT_MS`].
@@ -482,6 +485,8 @@ struct State {
 
 struct Inner {
     socket_path: PathBuf,
+    #[cfg(windows)]
+    server_sid: String,
     state_path: PathBuf,
     idle_ms: u64,
     cli: String,
@@ -526,6 +531,10 @@ impl UiServer {
         });
         let inner = Arc::new(Inner {
             socket_path: socket_path.to_path_buf(),
+            #[cfg(windows)]
+            server_sid: opts
+                .server_sid
+                .map_or_else(crate::peercred::current_user_sid, Ok)?,
             state_path,
             idle_ms: opts.idle_ms.unwrap_or(IDLE_EXIT_MS),
             cli: opts.cli.clone().unwrap_or_else(|| "agent-vault".into()),
@@ -851,18 +860,23 @@ impl UiServer {
         let payload = body
             .filter(|b| !b.is_null())
             .map(|b| js_stringify(&b).into_bytes());
-        let stream = tokio::net::UnixStream::connect(&self.inner.socket_path)
-            .await
-            .map_err(|e| {
-                UiErr::new(
-                    503,
-                    format!(
-                        "connect {} {}",
-                        io_code(&e),
-                        self.inner.socket_path.display()
-                    ),
-                )
-            })?;
+        #[cfg(unix)]
+        let connection = tokio::net::UnixStream::connect(&self.inner.socket_path).await;
+        #[cfg(windows)]
+        let connection = crate::peercred::connect_pipe_async(
+            &crate::peercred::pipe_for_path(&self.inner.socket_path),
+            &self.inner.server_sid,
+        );
+        let stream = connection.map_err(|e| {
+            UiErr::new(
+                503,
+                format!(
+                    "connect {} {}",
+                    io_code(&e),
+                    self.inner.socket_path.display()
+                ),
+            )
+        })?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake::<
             _,
             http_body_util::Full<hyper::body::Bytes>,

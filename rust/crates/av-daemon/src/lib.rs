@@ -66,6 +66,7 @@ pub fn run_from_env_unlocking(passphrase: Option<av_core::secret::SecretString>)
     // Windows has no run dir: the control channel is a named pipe, so
     // AV_RUN_DIR is optional there and defaults to the vault dir.
     let run_dir = env("AV_RUN_DIR").unwrap_or_else(|| vault_dir.clone());
+    #[cfg(unix)] // Windows service identity is enforced by the SCM and control pipe.
     if peercred::effective_uid() == 0 {
         // On Windows this means an elevated administrator token; the
         // service runs as its virtual account, never elevated (docs/windows.md).
@@ -190,7 +191,7 @@ async fn run(
                 .ok()
                 .filter(|v| !v.is_empty()),
             #[cfg(windows)]
-            pipe_sids: Vec::new(),
+            pipe_name: Some(peercred::pipe_name()),
             browser_port,
             ..Default::default()
         },

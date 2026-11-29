@@ -3585,6 +3585,11 @@ pub async fn ui(ctx: &Context, args: &UiArgs, hash: &str) -> Outcome {
     let server = match av_daemon::ui::server::serve(
         &socket_path(),
         av_daemon::ui::server::UiServerOptions {
+            #[cfg(windows)]
+            server_sid: Some(
+                crate::http_client::expected_server_sid()
+                    .map_err(|e| err(e.to_string(), Exit::Failure))?,
+            ),
             port,
             idle_ms: Some(((idle.unwrap_or(30.0)) * 60_000.0) as u64),
             cli: Some(cli_invocation()),

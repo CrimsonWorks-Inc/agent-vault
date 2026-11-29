@@ -91,10 +91,7 @@ pub(super) fn dist(dir: &Path) {
 
 impl Ui {
     pub(super) async fn start() -> Ui {
-        let sockdir = tempfile::Builder::new()
-            .prefix("avd")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let sockdir = tempfile::Builder::new().prefix("avd").tempdir().unwrap();
         let sock = sockdir.path().join("c.sock");
         let w = World::seeded(json!({})).await;
         let listener = crate::listen::bind_unix(&sock).unwrap();
@@ -376,6 +373,7 @@ async fn a_credential_proposal_reaches_the_page_and_is_decided_only_with_a_signa
     assert!(!creds.to_string().contains("linear"));
 }
 
+#[cfg(unix)] // Exercises Unix socket, symlink or mode semantics.
 #[test]
 fn a_dist_that_is_a_symlink_or_missing_its_index_is_refused() {
     let d = tempfile::tempdir().unwrap();
