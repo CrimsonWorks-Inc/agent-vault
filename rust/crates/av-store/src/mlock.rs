@@ -884,9 +884,45 @@ mod tests {
 #[cfg(all(test, windows))]
 #[test]
 fn enrollment_refuses_a_group_sid() {
-    // The well-known Everyone account name is invariant in Windows SID lookup.
+    use windows_sys::Win32::Security::{CreateWellKnownSid, LookupAccountSidW, WinWorldSid};
+
+    let mut sid = [0usize; 16];
+    let mut sid_size = std::mem::size_of_val(&sid) as u32;
+    let mut name = [0u16; 256];
+    let mut name_size = name.len() as u32;
+    let mut domain = [0u16; 256];
+    let mut domain_size = domain.len() as u32;
+    let mut kind = 0;
+    // SAFETY: Windows writes the SID and the localized name into the
+    // supplied buffers, whose capacities are passed to the APIs.
+    unsafe {
+        assert_ne!(
+            CreateWellKnownSid(
+                WinWorldSid,
+                std::ptr::null_mut(),
+                sid.as_mut_ptr().cast(),
+                &mut sid_size,
+            ),
+            0
+        );
+        assert_ne!(
+            LookupAccountSidW(
+                std::ptr::null(),
+                sid.as_mut_ptr().cast(),
+                name.as_mut_ptr(),
+                &mut name_size,
+                domain.as_mut_ptr(),
+                &mut domain_size,
+                &mut kind,
+            ),
+            0
+        );
+    }
+    let name = String::from_utf16(&name[..name_size as usize]).unwrap();
     assert_eq!(
-        winacl::sid_for_account("Everyone").unwrap_err().kind(),
+        winacl::sid_for_account(name.trim_end_matches('\0'))
+            .unwrap_err()
+            .kind(),
         std::io::ErrorKind::InvalidInput
     );
 }

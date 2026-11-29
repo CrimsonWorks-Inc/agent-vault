@@ -29,9 +29,10 @@ The first passphrase must be set before giving an agent access to the vault.
 
 The daemon requests local-only pipe mode. The Windows test attempts a
 loopback SMB open against both a permissive control pipe and the production
-configuration. If the runner cannot open the permissive control, the test
-verifies only the production pipe creation setting. A runner without a
-working loopback SMB path cannot prove remote refusal end to end.
+configuration. CI requires that the permissive control open successfully
+and that the production pipe refuse the same kind of open. On a local
+machine without working loopback SMB, the library test can verify only
+the production pipe creation setting.
 
 Windows can persist per-user environment variables through `HKCU\Environment`.
 Clear unexpected `AGENT_VAULT_DIR` and `AV_PIPE` values before opening a new

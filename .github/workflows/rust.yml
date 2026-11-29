@@ -108,6 +108,8 @@ jobs:
 
       - name: Probe Windows loopback SMB
         shell: pwsh
+        env:
+          AV_REQUIRE_LOOPBACK_SMB: '1'
         run: '& $env:AV_SMOKE_PROBE --exact peercred::windows_tests::remote_open_is_refused_when_loopback_smb_is_available --nocapture'
 
       - name: Build and test the Windows archive

@@ -894,14 +894,23 @@ mod windows_tests {
         let _probe =
             create_pipe_with_options(&format!(r"\\.\pipe\{probe}"), &sids, &production).unwrap();
         match open_remote(control) {
-            Ok(Ok(_)) => assert_eq!(
-                open_remote(probe)
-                    .expect("loopback SMB refused the test within its deadline")
-                    .unwrap_err()
-                    .kind(),
-                std::io::ErrorKind::PermissionDenied,
-            ),
+            Ok(Ok(_)) => {
+                assert_eq!(
+                    open_remote(probe)
+                        .expect("loopback SMB refused the test within its deadline")
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                );
+                eprintln!(
+                    "Loopback SMB reached the permissive pipe and the production pipe refused it"
+                );
+            }
             unavailable => {
+                assert!(
+                    std::env::var_os("AV_REQUIRE_LOOPBACK_SMB").is_none(),
+                    "required loopback SMB positive control unavailable: {unavailable:?}"
+                );
                 eprintln!("Loopback SMB positive control unavailable: {unavailable:?}");
                 // Inspect the options that actually create the production pipe.
                 // This verifies the setting only when Windows cannot open the
