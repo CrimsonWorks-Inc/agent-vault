@@ -188,9 +188,12 @@ public sealed partial class Cli : IDisposable
     private static async Task<(Uri? Link, string? Error)> ReadWebReply(TextReader reader, CancellationToken cancellation)
     {
         var output = new StringBuilder();
+        var length = 0;
         await foreach (var line in StreamLines.Read(reader, cancellation))
         {
-            if (line is null || output.Length + line.Length >= StreamLines.Limit) break;
+            if (line is null) break;
+            length += Encoding.UTF8.GetByteCount(line) + 1;
+            if (length > StreamLines.Limit) break;
             output.AppendLine(line);
             var parsed = Parse(output.ToString());
             if (parsed.ValueKind != JsonValueKind.Object) continue;

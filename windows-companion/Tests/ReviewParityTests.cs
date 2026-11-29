@@ -239,10 +239,12 @@ public class ReviewParityTests
     [Fact]
     public async Task LongLinesAreSkippedNotHeld()
     {
-        using var reader = new StringReader("first\r\n" + new string('x', StreamLines.Limit + 1) + "\nnext\nlast");
+        var multibyte = string.Concat(Enumerable.Repeat("🙂", StreamLines.Limit / 4));
+        using var reader = new StringReader("first\r\n" + new string('x', StreamLines.Limit + 1) +
+            "\nnext\n" + multibyte + "x\n" + multibyte + "\nlast");
         var lines = new List<string?>();
         await foreach (var line in StreamLines.Read(reader)) lines.Add(line);
-        Assert.Equal(new string?[] { "first", null, "next", "last" }, lines);
+        Assert.Equal(new string?[] { "first", null, "next", null, multibyte, "last" }, lines);
     }
 
     [Theory]

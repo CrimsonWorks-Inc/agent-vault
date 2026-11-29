@@ -30,7 +30,7 @@ internal sealed class Flyout : Window
     private readonly Button panic;
     private readonly Button back;
     private readonly Button settings;
-    private List<(string Id, TextBlock Label)> displayed = [];
+    private List<(string Id, TextBlock Label, FrameworkElement Element)> displayed = [];
     private Snapshot state = new();
     private bool notifications, login, blocked;
     private string page = "";
@@ -88,7 +88,7 @@ internal sealed class Flyout : Window
         foreach (var row in Menu.Utilities)
         {
             var action = row.Action!;
-            var glyph = action.Kind switch { ActionKind.Refresh => "\uE72C", ActionKind.Settings => "\uE713", _ => "\uE8AC" };
+            var glyph = action.Kind switch { ActionKind.Refresh => "\uE72C", ActionKind.Settings => "\uE713", _ => "\uE8BB" };
             var button = Button(row.Label, () =>
             {
                 if (action.Kind == ActionKind.Settings) Navigate("Settings");
@@ -140,6 +140,10 @@ internal sealed class Flyout : Window
         panic.SetResourceReference(Control.BackgroundProperty, "FlyoutDanger");
         panic.SetResourceReference(Control.BorderBrushProperty, "FlyoutDangerBorder");
         panic.Margin = new Thickness(0, 7, 0, 0);
+        vault.Margin = new Thickness(0, 0, 4, 0);
+        lockButton.Margin = new Thickness(4, 0, 0, 0);
+        foreach (var button in new[] { vault, lockButton, panic })
+            button.HorizontalContentAlignment = HorizontalAlignment.Center;
         Grid.SetColumnSpan(panic, 2);
         Grid.SetRow(panic, 1);
         footer.Children.Add(vault);
@@ -239,7 +243,8 @@ internal sealed class Flyout : Window
         else settings.Focus();
     }
 
-    private record Row(string Id, string Label, Action? Invoke = null, bool? Check = null, bool Destructive = false);
+    private record Row(string Id, string Label, Action? Invoke = null, bool? Check = null, bool Destructive = false,
+        bool DrillIn = false);
 
     private void RenderRows()
     {
@@ -251,11 +256,9 @@ internal sealed class Flyout : Window
             {
                 var label = displayed[i].Label;
                 label.Text = rows[i].Label;
-                if (label.Parent is Control control)
-                {
-                    AutomationProperties.SetName(control, rows[i].Label);
-                    if (control is CheckBox check) check.IsChecked = rows[i].Check;
-                }
+                var element = displayed[i].Element;
+                AutomationProperties.SetName(element, rows[i].Label);
+                if (element is CheckBox check) check.IsChecked = rows[i].Check;
             }
             return;
         }
@@ -275,7 +278,13 @@ internal sealed class Flyout : Window
             else if (row.Invoke is not null)
             {
                 var button = Button(row.Label, row.Invoke);
-                button.Content = label;
+                button.Content = row.DrillIn ? DrillIn(label) : label;
+                if (row.DrillIn)
+                {
+                    button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                    button.Background = Brushes.Transparent;
+                    button.BorderBrush = Brushes.Transparent;
+                }
                 if (row.Destructive)
                 {
                     button.SetResourceReference(Control.BackgroundProperty, "FlyoutDanger");
@@ -291,9 +300,21 @@ internal sealed class Flyout : Window
                 Margin = new Thickness(0, 0, 5, 5) };
             card.SetResourceReference(Border.BackgroundProperty, "FlyoutCard");
             cards.Children.Add(card);
-            displayed.Add((row.Id, label));
+            displayed.Add((row.Id, label, child));
         }
         if (focus is not null) FocusRow(focus);
+    }
+
+    private static DockPanel DrillIn(TextBlock label)
+    {
+        var arrow = Text("›");
+        arrow.FontSize = 18;
+        arrow.Margin = new Thickness(10, -3, 0, 0);
+        DockPanel.SetDock(arrow, Dock.Right);
+        var content = new DockPanel();
+        content.Children.Add(arrow);
+        content.Children.Add(label);
+        return content;
     }
 
     private void FocusRow(string id)
@@ -349,7 +370,16 @@ internal sealed class Flyout : Window
                 for (var i = 0; i < sections.Length; i++)
                 {
                     var name = names[i];
-                    output.Add(new($"section/{name}", $"{name}  ·  {sections[i].Label}   ›", () => Navigate(name)));
+                    var summary = name switch
+                    {
+                        "Waiting" when state.Pending is { } pending => $"Waiting  ·  {Model.Count(pending.Length, "request")}",
+                        "Sessions" when state.Sessions is { } live => $"Sessions  ·  {live.Length} open",
+                        "Keys" when state.Keys is { } keys => $"Keys  ·  {keys.Length} stored",
+                        _ => sections[i].Label
+                    };
+                    if (name == "Keys" && state.Keys?.Count(key => key.Stopped || key.Health == Health.Problem || key.Expiring) is > 0 and var problems)
+                        summary += $"  ·  {problems} need attention";
+                    output.Add(new($"section/{name}", summary, () => Navigate(name), DrillIn: true));
                 }
             foreach (var row in menu.Where(row => state.Reach != Reach.Up || row.Action?.Kind is ActionKind.StartSession or ActionKind.AddKey or ActionKind.TestKeys))
                 output.Add(ToRow(row, "overview", output.Count));
@@ -367,7 +397,7 @@ internal sealed class Flyout : Window
             foreach (var item in children)
             {
                 var id = ItemKey(item);
-                output.Add(new(id, $"{item.Label}   ›", () => Navigate(page, id)));
+                output.Add(new(id, item.Label, () => Navigate(page, id), DrillIn: true));
             }
         }
         else output.Add(new($"empty/{page}", section.Label));
@@ -455,6 +485,7 @@ internal sealed class Flyout : Window
         var label = Text(glyph ?? name);
         if (glyph is not null) label.FontFamily = new FontFamily("Segoe Fluent Icons");
         var button = new Button { Content = label, HorizontalContentAlignment = glyph is null ? HorizontalAlignment.Left : HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Padding = glyph is null ? new Thickness(10, 7, 10, 7) : new Thickness(7), MinHeight = 30, ToolTip = name };
         AutomationProperties.SetName(button, name);
         button.Click += (_, _) => click();
