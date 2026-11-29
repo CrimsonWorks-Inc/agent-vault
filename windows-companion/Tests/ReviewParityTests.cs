@@ -36,13 +36,15 @@ public class ReviewParityTests
         using var directory = new TempDirectory();
         var executable = Path.Combine(directory.FullName, "agent-vault.exe");
         File.WriteAllText(executable, "test only");
-        Assert.False(ProcessPolicy.TrustedInstall(executable));
+        Assert.NotNull(ProcessPolicy.InstallTrustProblem(executable));
 
         var permissions = new FileSecurity();
         permissions.SetSecurityDescriptorSddlForm("O:BAG:SYD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)");
-        Assert.True(ProcessPolicy.TrustedAcl(permissions));
+        Assert.Null(ProcessPolicy.AclTrustProblem(permissions));
         permissions.SetSecurityDescriptorSddlForm("O:BAG:SYD:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FW;;;AU)");
-        Assert.False(ProcessPolicy.TrustedAcl(permissions));
+        Assert.Contains("Authenticated Users", ProcessPolicy.AclTrustProblem(permissions));
+        permissions.SetSecurityDescriptorSddlForm("O:BUG:SYD:(A;;FA;;;SY)(A;;FR;;;BU)");
+        Assert.Contains("owner (Users)", ProcessPolicy.AclTrustProblem(permissions));
     }
 
     private sealed class TempDirectory : IDisposable
@@ -50,6 +52,20 @@ public class ReviewParityTests
         private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("agent-vault-acl-");
         public string FullName => directory.FullName;
         public void Dispose() => directory.Delete(recursive: true);
+    }
+
+    [Fact]
+    public void UntrustedInstallShowsTheReasonBeforeOfferingSetup()
+    {
+        var state = new Snapshot(Reach.Untrusted)
+        {
+            CliPath = @"C:\Program Files\agent-vault\bin\agent-vault.exe",
+            Reason = "A permission entry allows Users to write or replace this item."
+        };
+        var rows = Menu.Rows(state, Now);
+        Assert.Equal(state.Reason, rows[0].Label);
+        Assert.Equal(state.CliPath, rows[1].Label);
+        Assert.Equal(ActionKind.Install, rows[2].Action?.Kind);
     }
 
     [Fact]

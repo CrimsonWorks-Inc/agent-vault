@@ -34,12 +34,12 @@ jobs:
           name: agent-vault-companion-windows-x64
           path: windows-companion/publish/agent-vault-companion.exe
           if-no-files-found: error
-      - run: dotnet build App --configuration Release -p:CompanionPreview=true -warnaserror --output preview-app
-      - name: Smoke-test tray startup
+      - name: Smoke-test the published tray executable
         shell: pwsh
         run: |
-          $process = Start-Process -FilePath ./preview-app/agent-vault-companion.exe -ArgumentList '--smoke-tray' -Wait -PassThru
+          $process = Start-Process -FilePath ./publish/agent-vault-companion.exe -ArgumentList '--smoke-tray' -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+      - run: dotnet build App --configuration Release -p:CompanionPreview=true -warnaserror --output preview-app
       - name: Render the flyout and toast content
         shell: pwsh
         run: |

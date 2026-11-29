@@ -18,7 +18,7 @@ public sealed partial class Cli : IDisposable
 
     public void Dispose() => job?.Dispose();
 
-    private static (string? Path, Reach Reach) FindExecutable()
+    private static (string? Path, Reach Reach, string? Reason) FindExecutable()
     {
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (ProcessPolicy.LocalPath(programFiles))
@@ -34,16 +34,20 @@ public sealed partial class Cli : IDisposable
             var candidate = Path.Combine(directory, "agent-vault.exe");
             if (File.Exists(candidate)) return Check(candidate);
         }
-        return (null, Reach.Missing);
+        return (null, Reach.Missing, null);
 
-        static (string, Reach) Check(string path) =>
-            (path, OperatingSystem.IsWindows() && ProcessPolicy.TrustedInstall(path) ? Reach.Up : Reach.Untrusted);
+        static (string, Reach, string?) Check(string path)
+        {
+            var problem = OperatingSystem.IsWindows() ? ProcessPolicy.InstallTrustProblem(path)
+                : "The Windows path could not be verified.";
+            return (path, problem is null ? Reach.Up : Reach.Untrusted, problem);
+        }
     }
 
     public async Task<Snapshot> ReadSnapshot(CancellationToken cancellation)
     {
-        var (executable, reach) = FindExecutable();
-        if (executable is null || reach == Reach.Untrusted) return new(reach) { CliPath = executable };
+        var (executable, reach, reason) = FindExecutable();
+        if (executable is null || reach == Reach.Untrusted) return new(reach) { CliPath = executable, Reason = reason };
         var reply = await Run(executable, ["status"], cancellation);
         var status = Model.ReadStatus(reply.Data);
         if (status is null) return new(Reach.Down) { CliPath = executable, Reason = reply.Error };
@@ -77,7 +81,7 @@ public sealed partial class Cli : IDisposable
 
     public async Task<CliReply> Act(VaultAction action, CancellationToken cancellation)
     {
-        var (executable, reach) = FindExecutable();
+        var (executable, reach, _) = FindExecutable();
         return executable is not null && reach == Reach.Up && action.Arguments is { } args
             ? await Run(executable, args, cancellation) : new(Error: InstallError(reach));
     }
@@ -111,7 +115,7 @@ public sealed partial class Cli : IDisposable
     {
         while (!cancellation.IsCancellationRequested)
         {
-            var (executable, reach) = FindExecutable();
+            var (executable, reach, _) = FindExecutable();
             using (var process = executable is null || reach != Reach.Up ? null : Start(executable, ["watch", "--no-notify"]))
             {
                 if (process is not null)
@@ -137,7 +141,7 @@ public sealed partial class Cli : IDisposable
     public async Task<string?> OpenWeb(VaultAction action, Func<Uri, int, bool> ownsPort,
         Action<string> launch, CancellationToken cancellation, CancellationToken lifetime)
     {
-        var (executable, reach) = FindExecutable();
+        var (executable, reach, _) = FindExecutable();
         if (action.WebRoute is not { } route || executable is null || reach != Reach.Up) return InstallError(reach);
         if (webServer is { } previous)
         {

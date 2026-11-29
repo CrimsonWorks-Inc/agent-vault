@@ -29,7 +29,7 @@ internal static class ProcessPolicy
     }
 
     [SupportedOSPlatform("windows")]
-    internal static bool TrustedInstall(string path)
+    internal static string? InstallTrustProblem(string path)
     {
         try
         {
@@ -37,39 +37,54 @@ internal static class ProcessPolicy
             var folder = file.Directory!;
             for (DirectoryInfo? directory = folder; directory is not null; directory = directory.Parent)
             {
-                if ((directory.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-                if (!TrustedAcl(directory.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
-                    protectReplacementOnly: directory != folder)) return false;
+                if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return $"This folder is redirected: {Model.Clean(directory.FullName, 240)}";
+                var problem = AclTrustProblem(directory.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access),
+                    protectReplacementOnly: directory != folder);
+                if (problem is not null) return $"{problem} Folder: {Model.Clean(directory.FullName, 240)}";
             }
-            return (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                TrustedAcl(file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
+            if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+                return "The executable path is redirected.";
+            return AclTrustProblem(file.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            return false;
+            return "Windows could not verify the path or read its permissions.";
         }
     }
 
     [SupportedOSPlatform("windows")]
-    internal static bool TrustedAcl(FileSystemSecurity security, bool protectReplacementOnly = false)
+    internal static string? AclTrustProblem(FileSystemSecurity security, bool protectReplacementOnly = false)
     {
         static bool Administrator(IdentityReference? identity) => identity?.Value is
             "S-1-5-32-544" or "S-1-5-18" or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-        if (!Administrator(security.GetOwner(typeof(SecurityIdentifier)))) return false;
+        var owner = security.GetOwner(typeof(SecurityIdentifier));
+        if (!Administrator(owner)) return $"The owner ({Trustee(owner)}) is not a trusted administrator.";
         const uint replace = (uint)(FileSystemRights.Delete |
             FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership)
             | 0x10000000; // GENERIC_ALL
         var write = protectReplacementOnly ? replace : replace | (uint)FileSystemRights.Write | 0x40000000; // GENERIC_WRITE
         var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
-        if (descriptor.DiscretionaryAcl is not { } acl) return false;
+        if (descriptor.DiscretionaryAcl is not { } acl) return "The permissions allow everyone to write.";
         foreach (GenericAce entry in acl)
         {
             if (entry.AceFlags.HasFlag(AceFlags.InheritOnly)) continue;
-            if (entry is not QualifiedAce ace) return false;
+            if (entry is not QualifiedAce ace) return "Windows returned an unrecognized permission entry.";
             if (ace.AceQualifier == AceQualifier.AccessAllowed &&
-                ((uint)ace.AccessMask & write) != 0 && !Administrator(ace.SecurityIdentifier)) return false;
+                ((uint)ace.AccessMask & write) != 0 && !Administrator(ace.SecurityIdentifier))
+                return $"A permission entry allows {Trustee(ace.SecurityIdentifier)} to write or replace this item.";
         }
-        return true;
+        return null;
+
+        // Resolve common groups without looking up domain accounts over the network.
+        static string Trustee(IdentityReference? identity) => identity?.Value switch
+        {
+            "S-1-1-0" => "Everyone",
+            "S-1-5-11" => "Authenticated Users",
+            "S-1-5-32-545" => "Users",
+            { } sid => $"account {sid}",
+            _ => "unknown"
+        };
     }
 
     internal static bool LocalPath(string directory)

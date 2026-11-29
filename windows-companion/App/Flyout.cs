@@ -86,7 +86,7 @@ internal sealed class Flyout : Window
         Grid.SetColumn(identity, 1);
         header.Children.Add(identity);
         var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        foreach (var row in Menu.Utilities)
+        foreach (var row in Menu.Utilities.Where(row => row.Action?.Kind != ActionKind.Quit))
         {
             var action = row.Action!;
             var glyph = action.Kind switch { ActionKind.Refresh => "\uE72C", ActionKind.Settings => "\uE713", _ => "\uE8BB" };
@@ -97,6 +97,7 @@ internal sealed class Flyout : Window
             }, glyph);
             tools.Children.Add(button);
         }
+        tools.Children.Add(Button("Close", Dismiss, "\uE8BB"));
         settings = (Button)tools.Children[0];
         Grid.SetColumn(tools, 2);
         header.Children.Add(tools);
@@ -168,7 +169,12 @@ internal sealed class Flyout : Window
                 TaskbarPlacement.RestoreFocus(previousForeground);
             }
         };
-        Deactivated += (_, _) => { if (confirmation is null && IsVisible) Dismiss(); };
+        Deactivated += (_, _) =>
+        {
+            if (confirmation is not null || !IsVisible) return;
+            lastLightDismiss = Environment.TickCount64;
+            Dismiss();
+        };
         Closing += (_, args) => { args.Cancel = true; Dismiss(); };
     }
 
@@ -218,9 +224,21 @@ internal sealed class Flyout : Window
         else if (trigger is null || !trigger.Focus()) panic.Focus();
     }
 
+    public bool CloseForTrayClick()
+    {
+        if (IsVisible) { Dismiss(); return true; }
+        var closed = lastLightDismiss;
+        lastLightDismiss = null;
+        return closed is { } timestamp && Environment.TickCount64 - timestamp < 300;
+    }
+
+    private long? lastLightDismiss;
+
     private void Dismiss()
     {
         Hide();
+        confirmation = null;
+        confirmationTrigger = null;
         page = "";
         detail = null;
         pageFocus.Clear();
@@ -365,6 +383,7 @@ internal sealed class Flyout : Window
             foreach (var agent in state.Agents)
                 output.Add(agent.Connected ? new($"agent/connected/{agent.Id}", $"{agent.Name} · connected")
                     : new($"agent/{agent.Id}", $"Connect {agent.Name}", () => Invoked?.Invoke(new(ActionKind.Connect, agent.Id))));
+            output.Add(new("settings/quit", "Quit companion", () => Invoked?.Invoke(new(ActionKind.Quit))));
             return output;
         }
 
@@ -434,6 +453,7 @@ internal sealed class Flyout : Window
     {
         if (!IsVisible)
         {
+            lastLightDismiss = null;
             previousForeground = TaskbarPlacement.Foreground();
             var (area, edge, scale) = TaskbarPlacement.Anchor();
             Height = Math.Min(536, (area.Height - 24) / scale);

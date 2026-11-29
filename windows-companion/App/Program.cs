@@ -21,14 +21,14 @@ namespace AgentVault.Companion.Windows;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #if COMPANION_PREVIEW
         if (args is ["--render-previews", _] or ["--render-previews", _, "--try-native-toast"])
         {
             Preview.Render(app, args[1], args.Length == 3);
-            return;
+            return 0;
         }
 #endif
         ThemeTokens.Apply(app, ThemeMode.System);
@@ -37,27 +37,20 @@ internal static class Program
         using var mutex = new Mutex(true, @"Local\com.iolitelabs.agentvault.companion", out var first);
         if (!first)
         {
+            if (args is ["--smoke-tray"]) return 1;
             if (!args.Contains("--toast-activated")) open.Set();
-            return;
+            return 0;
         }
         using var companion = new TrayCompanion(app);
         var activation = ThreadPool.RegisterWaitForSingleObject(open,
             (_, _) => app.Dispatcher.BeginInvoke(companion.OpenFlyout), null, Timeout.Infinite, false);
         app.Exit += (_, _) => activation.Unregister(null);
         app.Startup += (_, _) => companion.Start();
-#if COMPANION_PREVIEW
         if (args is ["--smoke-tray"])
         {
-            var smoke = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            smoke.Tick += (_, _) =>
-            {
-                smoke.Stop();
-                app.Shutdown();
-            };
-            smoke.Start();
+            app.Startup += (_, _) => companion.SmokeTestTray();
         }
-#endif
-        app.Run();
+        return app.Run();
     }
 }
 
@@ -95,7 +88,7 @@ internal sealed class TrayCompanion : IDisposable
         tray.MouseClick += (_, args) =>
         {
             if (args.Button != Forms.MouseButtons.Left) return;
-            OpenFlyout();
+            if (!flyout.CloseForTrayClick()) OpenFlyout();
         };
         flyout.Invoked += Perform;
         flyout.SetNotifications += on => SaveSetting(() => Settings.Notifications = on);
@@ -113,6 +106,27 @@ internal sealed class TrayCompanion : IDisposable
         timer.Start();
         _ = Watch();
         RequestRefresh();
+    }
+
+    internal void SmokeTestTray()
+    {
+        var attempts = 0;
+        var smoke = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        smoke.Tick += (_, _) =>
+        {
+            if (TrayRegistration.Exists(tray))
+            {
+                smoke.Stop();
+                tray.Visible = false;
+                app.Shutdown(TrayRegistration.Exists(tray) ? 1 : 0);
+            }
+            else if (++attempts >= 20)
+            {
+                smoke.Stop();
+                app.Shutdown(1);
+            }
+        };
+        smoke.Start();
     }
 
     private async Task Watch()

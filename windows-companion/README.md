@@ -46,17 +46,19 @@ regular vault and working credentials out of this test.
    expand **Assets** and download the Windows `install.ps1`. If the Windows
    assets are still in review, obtain the Windows CLI ZIP from the test
    coordinator and follow the [manual Windows installation instructions](https://github.com/CrimsonWorks-Inc/agent-vault/blob/windows-parity/docs/windows.md#install).
-   Then continue at `Get-Service` below.
    Open PowerShell from Start and run the downloaded script from the Downloads folder.
+   If you used the manual installation, start at `Get-Service`.
 
    ```powershell
    cd "$env:USERPROFILE\Downloads"
-   & .\install.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
    Get-Service agent-vault
    $av = "$env:ProgramFiles\agent-vault\bin\agent-vault.exe"
    & $av passphrase set
    ```
 
+   Windows can block scripts by default. This command allows the official installer
+   in that PowerShell process only and leaves your execution policy unchanged.
    Accept the Windows setup prompt for the installer and choose a test
    passphrase at the hidden prompts. **Pass** if the service reports
    `Running` and the passphrase is accepted.
