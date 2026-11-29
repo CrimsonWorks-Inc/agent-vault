@@ -84,7 +84,7 @@ fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
 /// with `O_NOFOLLOW` and `O_NONBLOCK`. Ports `isFile` in `src/cli/files.js`.
 fn is_same_file(path: &Path, st: (u64, u64)) -> bool {
     #[cfg(windows)]
-    if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
+    if is_windows_reparse_point(path) {
         return false;
     }
     let mut oo = OpenOptions::new();
@@ -123,12 +123,15 @@ pub fn write_file_exclusive(
     mode: u32,
 ) -> Result<bool, FileError> {
     let shown = path.display().to_string();
+    #[cfg(windows)]
+    if is_windows_reparse_point(path) {
+        return Err(if force {
+            FileError::NotRegular(format!("{shown} is not a regular file you own"))
+        } else {
+            FileError::Symlink(shown)
+        });
+    }
     if !force {
-        // Windows has no O_NOFOLLOW: refuse a symlink from its metadata.
-        #[cfg(windows)]
-        if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
-            return Err(FileError::Symlink(shown.clone()));
-        }
         #[cfg(unix)]
         let result = {
             use std::os::unix::fs::OpenOptionsExt;
@@ -174,8 +177,7 @@ pub fn write_file_exclusive(
             }
             // Windows uses the owner SID instead of a uid.
             #[cfg(windows)]
-            if av_store::platform::is_link(&st) || !av_store::mlock::winacl::owns_regular_file(path)
-            {
+            if !st.is_file() || !av_store::mlock::winacl::owns_regular_file(path) {
                 return Err(FileError::NotRegular(format!(
                     "{shown} is not a regular file you own"
                 )));
@@ -235,6 +237,11 @@ pub fn write_file_exclusive(
         let _ = dir_file.sync_all();
     }
     Ok(replaced)
+}
+
+#[cfg(windows)]
+fn is_windows_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m))
 }
 
 /// Append one line to a regular file this user owns (creating it 0600),
@@ -383,5 +390,13 @@ fn a_local_write_refuses_a_junction() {
     assert!(matches!(
         write_file_exclusive(&link, "fixture", false, 0o600),
         Err(FileError::Symlink(_))
+    ));
+    assert!(matches!(
+        write_file_exclusive(&link, "fixture", true, 0o600),
+        Err(FileError::NotRegular(_))
+    ));
+    assert!(matches!(
+        append_line_exclusive(&link, "fixture"),
+        Err(FileError::NotRegular(_))
     ));
 }

@@ -1002,7 +1002,7 @@ target = "windows"
 name = "the Windows install directory admits authenticated writers"
 file = "src/setup.rs"
 from = '''(A;OICI;0x1200a9;;;BU)";'''
-to = '''(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;AU)";'''
+to = '''(A;OICI;FA;;;BU)";'''
 test = "installed_directories_have_protected_admin_owned_acls"
 target = "windows"
 
@@ -1025,11 +1025,9 @@ target = "windows"
 [[mutation]]
 name = "the Windows CLI permits a junction as a new local file"
 file = "src/files.rs"
-from = '''if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
-            return Err(FileError::Symlink(shown.clone()));
-        }'''
-to = '''if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m) && !m.is_dir()) {
-            return Err(FileError::Symlink(shown.clone()));
-        }'''
+from = '''fn is_windows_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m))'''
+to = '''fn is_windows_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m) && !path.exists())'''
 test = "a_local_write_refuses_a_junction"
 target = "windows"

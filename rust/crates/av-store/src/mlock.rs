@@ -584,7 +584,7 @@ pub mod winacl {
 
     /// Whether the explicit DACL on `path` admits the given SID.
     pub fn dacl_admits(path: &Path, sid: &str) -> std::io::Result<bool> {
-        Ok(read_dacl(path)?.1.iter().any(|allowed| allowed == sid))
+        Ok(read_dacl(path)?.1.iter().any(|entry| entry.sid == sid))
     }
 
     /// Check that a private path grants access only to this user and SYSTEM.
@@ -592,8 +592,10 @@ pub mod winacl {
         let (protected, allowed) = read_dacl(path)?;
         let me = current_user_sid()?;
         Ok(protected
-            && allowed.iter().any(|sid| sid == &me)
-            && allowed.iter().all(|sid| sid == &me || sid == "S-1-5-18"))
+            && allowed.iter().any(|entry| entry.sid == me)
+            && allowed
+                .iter()
+                .all(|entry| entry.sid == me || entry.sid == "S-1-5-18"))
     }
 
     /// Compare a protected DACL to the specified access principals.
@@ -603,10 +605,29 @@ pub mod winacl {
             && allowed.len() == principals.len()
             && principals
                 .iter()
-                .all(|wanted| allowed.iter().any(|sid| sid == wanted)))
+                .all(|wanted| allowed.iter().any(|entry| entry.sid == *wanted)))
     }
 
-    fn read_dacl(path: &Path) -> std::io::Result<(bool, Vec<String>)> {
+    /// Verify the complete list of allow ACEs on a protected DACL.
+    /// Each expected entry contains a SID, access mask and ACE flags.
+    pub fn dacl_matches_aces(path: &Path, expected: &[(&str, u32, u8)]) -> std::io::Result<bool> {
+        let (protected, actual) = read_dacl(path)?;
+        Ok(protected
+            && actual.len() == expected.len()
+            && expected.iter().all(|&(sid, mask, flags)| {
+                actual
+                    .iter()
+                    .any(|entry| entry.sid == sid && entry.mask == mask && entry.flags == flags)
+            }))
+    }
+
+    struct AllowAce {
+        sid: String,
+        mask: u32,
+        flags: u8,
+    }
+
+    fn read_dacl(path: &Path) -> std::io::Result<(bool, Vec<AllowAce>)> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{
@@ -670,9 +691,11 @@ pub mod winacl {
                     while *wide.add(len) != 0 {
                         len += 1;
                     }
-                    allowed.push(String::from_utf16_lossy(std::slice::from_raw_parts(
-                        wide, len,
-                    )));
+                    allowed.push(AllowAce {
+                        sid: String::from_utf16_lossy(std::slice::from_raw_parts(wide, len)),
+                        mask: (*ace).Mask,
+                        flags: header.AceFlags,
+                    });
                     LocalFree(wide.cast());
                 }
                 Ok((control & SE_DACL_PROTECTED != 0, allowed))

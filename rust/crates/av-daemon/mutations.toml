@@ -3469,3 +3469,19 @@ from = '''if av_store::platform::is_link(&top) {'''
 to = '''if av_store::platform::is_link(&top) && !dist_dir.exists() {'''
 test = "a_ui_dist_refuses_a_junction"
 target = "windows"
+
+[[mutation]]
+name = "the Windows UI follows a reparse point placed at its index file"
+file = "src/ui/server.rs"
+from = 'if av_store::platform::is_link(&ik) {'
+to = 'if av_store::platform::is_link(&ik) && !index_path.exists() {'
+test = "a_ui_dist_refuses_reparse_points_for_index_and_assets"
+target = "windows"
+
+[[mutation]]
+name = "the Windows UI follows an assets directory junction"
+file = "src/ui/server.rs"
+from = 'if ak.as_ref().is_some_and(av_store::platform::is_link) {'
+to = 'if ak.as_ref().is_some_and(av_store::platform::is_link) && !assets_dir.exists() {'
+test = "a_ui_dist_refuses_reparse_points_for_index_and_assets"
+target = "windows"

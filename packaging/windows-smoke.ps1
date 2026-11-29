@@ -130,6 +130,16 @@ try {
 
     $dataVault = "$env:ProgramData/agent-vault/vault"
     $initialVault = (Get-Item -LiteralPath $dataVault -Force).CreationTimeUtc
+    $badRelease = Join-Path $stage 'invalid-release'
+    New-Item -ItemType Directory $badRelease | Out-Null
+    Copy-Item $cli (Join-Path $badRelease 'agent-vault.exe')
+    Set-Content (Join-Path $badRelease 'agent-vault-daemon.exe') 'invalid executable fixture'
+    $beforeUpgrade = (Get-FileHash "$program/bin/agent-vault-daemon.exe").Hash
+    & $cli system-setup install --from $badRelease
+    if ($LASTEXITCODE -eq 0 -or (Get-Service agent-vault).Status -ne 'Running' -or
+        (Get-FileHash "$program/bin/agent-vault-daemon.exe").Hash -ne $beforeUpgrade) {
+        throw 'Failed upgrade did not restore the previous service and binaries'
+    }
     & $cli upgrade
     if ($LASTEXITCODE -ne 0 -or (Get-Service agent-vault).Status -ne 'Running') { throw 'The elevated upgrade failed' }
 
@@ -147,19 +157,24 @@ try {
     $start = [System.Diagnostics.ProcessStartInfo]::new($env:AV_SMOKE_PROBE)
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
     $start.Environment['AV_SMOKE_ACCOUNT'] = $user
     $start.ArgumentList.Add('--ignored')
     $start.ArgumentList.Add('--exact')
     $start.ArgumentList.Add('peercred::windows_tests::the_installed_service_accepts_an_enrolled_user_who_cannot_read_the_vault')
     $probe = [System.Diagnostics.Process]::Start($start)
     try {
+        $testOutput = $probe.StandardOutput.ReadToEndAsync()
         $probe.StandardInput.WriteLine($testPassword)
         $probe.StandardInput.Close()
         if (!$probe.WaitForExit(30000)) {
             $probe.Kill()
             throw 'The standard-user probe timed out'
         }
-        if ($probe.ExitCode -ne 0) { throw "The standard-user probe failed ($($probe.ExitCode))" }
+        if ($probe.ExitCode -ne 0 -or $testOutput.Result -notmatch 'test result: ok\. 1 passed;') {
+            Write-Host $testOutput.Result
+            throw "The standard-user probe did not pass exactly one test ($($probe.ExitCode))"
+        }
     } finally { $probe.Dispose() }
     Write-Host 'SCM service, enrolled standard-user control and vault DACL passed'
 } finally {

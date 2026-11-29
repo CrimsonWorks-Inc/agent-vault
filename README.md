@@ -722,7 +722,7 @@ you to weigh, rather than a defect. What it does carry is above.
 
 This build is the mechanism, not the hardened deployment. Each gap below is real and none of them is hidden by the code.
 
-**The privileged install is exercised on macOS and Windows.** `sudo agent-vault-setup install` creates the `_agentvault` system user, a root-owned tree, a 0700 vault owned by that user, and a launchd or systemd unit that runs the Rust daemon. After it runs, your own account cannot read the vault — the boundary the whole design rests on. `agent-vault doctor` checks it by trying. It has never been run as root on Linux. Run it with `--dry-run` first; it prints every change it would make.
+**The privileged install is exercised on macOS and Windows.** On Unix, `sudo agent-vault-setup install` creates the `_agentvault` system user, a root-owned tree, a 0700 vault owned by that user, and a launchd or systemd unit that runs the Rust daemon. After it runs, your own account cannot read the vault — the boundary the whole design rests on. `agent-vault doctor` checks it by trying. It has never been run as root on Linux. Run it with `--dry-run` first; it prints every change it would make.
 
 **The installer itself is trust-on-first-use.** The first `sudo` runs an `agent-vault-setup` that sits in a directory you own, which an agent running as you could replace before you run it. Release archives narrow this: each has a checksum and build provenance (`gh attestation verify`), so you can confirm what you are about to run as root was built by this repository's release workflow. The install script checks both. Releases are not yet signed with an Apple Developer ID, so a downloaded macOS binary is not notarized; the workflow does that once the signing secrets are configured.
 

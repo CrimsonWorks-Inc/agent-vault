@@ -114,7 +114,7 @@ fn install_source() -> Result<PathBuf, CliError> {
     install_source_from(checkout_root(), exe.as_deref())
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(crate) fn install_source_from(
     checkout: Result<PathBuf, CliError>,
     exe: Option<&Path>,
@@ -886,7 +886,7 @@ pub(crate) fn choose_upgrade_installer(
 
 /// The line `upgrade --print-only` prints, the installer it names, and
 /// whether that installer is the root-owned copy.
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 pub(crate) fn format_upgrade_command(
     root_owned: &Path,
     checkout_installer: &Path,
@@ -3185,7 +3185,11 @@ pub async fn mcp_install(ctx: &Context, args: &McpInstallArgs) -> Outcome {
             n.unwrap_or(0) as u16
         }
     };
-    let shim = ["agent-vault", "av"].into_iter().find(|name| {
+    #[cfg(unix)]
+    let shim_names = ["agent-vault", "av"];
+    #[cfg(windows)]
+    let shim_names = ["agent-vault.exe", "av.exe"];
+    let shim = shim_names.into_iter().find(|name| {
         std::env::var_os("PATH").is_some_and(|path| {
             std::env::split_paths(&path)
                 .any(|dir| !dir.as_os_str().is_empty() && dir.join(name).is_file())

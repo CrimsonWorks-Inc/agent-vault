@@ -217,12 +217,6 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let root = std::fs::canonicalize(dist_dir)?;
     let read_inside = |p: &Path| -> std::io::Result<Vec<u8>> {
         use std::io::Read;
-        // Windows: no O_NOFOLLOW, so a symlink at `p` is refused from its
-        // metadata first; the canonical-path check below is the same.
-        #[cfg(windows)]
-        if std::fs::symlink_metadata(p).is_ok_and(|m| av_store::platform::is_link(&m)) {
-            return Err(refuse(format!("{} is a symlink", p.display())));
-        }
         let mut oo = std::fs::OpenOptions::new();
         oo.read(true);
         #[cfg(unix)]
@@ -243,6 +237,12 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
             oo.open(p)?
         };
         let opened = f.metadata()?;
+        // A Windows open without following reparse points can return a
+        // handle to the link itself. Inspect the actual opened object.
+        #[cfg(windows)]
+        if av_store::platform::is_link(&opened) {
+            return Err(refuse(format!("{} is a symlink", p.display())));
+        }
         if !opened.is_file() {
             return Err(refuse(format!("{} is not a regular file", p.display())));
         }
@@ -2155,5 +2155,40 @@ fn a_ui_dist_refuses_a_junction() {
     assert!(load_dist(&target).unwrap().is_some());
     assert!(
         matches!(load_dist(&link), Err(error) if error.to_string().contains("dist directory is a symlink"))
+    );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_ui_dist_refuses_reparse_points_for_index_and_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let dist = dir.path().join("dist");
+    let target = dir.path().join("target");
+    std::fs::create_dir(&dist).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let cmd = av_store::mlock::winacl::system_folder(av_store::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    let junction = |path: &Path| {
+        assert!(std::process::Command::new(&cmd)
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(path)
+            .arg(&target)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    let index = dist.join("index.html");
+    junction(&index);
+    assert!(
+        matches!(load_dist(&dist), Err(error) if error.to_string().contains("index.html is a symlink"))
+    );
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, "fixture").unwrap();
+
+    junction(&dist.join("assets"));
+    assert!(
+        matches!(load_dist(&dist), Err(error) if error.to_string().contains("the assets directory is a symlink"))
     );
 }
