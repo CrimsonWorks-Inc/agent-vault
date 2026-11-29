@@ -783,7 +783,19 @@ impl TempDirGuard {
         let mut r = [0u8; 8];
         crypto::fill_random(&mut r).map_err(|_| std::io::Error::other("random source failed"))?;
         let p = std::env::temp_dir().join(format!("av-migrate-{}", crypto::hex(&r)));
-        crate::platform::create_dir_private(&p)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&p)?;
+        }
+        #[cfg(windows)]
+        {
+            let sid = crate::mlock::winacl::current_user_sid()?;
+            crate::mlock::winacl::create_secured_dir(
+                &p,
+                &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})"),
+            )?;
+        }
         Ok(TempDirGuard(p))
     }
 }

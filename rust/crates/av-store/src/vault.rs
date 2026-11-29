@@ -5465,3 +5465,34 @@ pub(crate) mod tests_support {
         v.vmk_key().unwrap()
     }
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn vault_creation_refuses_a_reparse_point_at_the_device_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = dir.path().join("device.key");
+    let cmd = crate::mlock::winacl::system_folder(crate::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(link, dir.path().join(DEVICE_KEY_FILE));
+    let result = Vault::create(
+        dir.path(),
+        CreateOptions {
+            factor: FactorClass::None,
+            passphrase: None,
+        },
+    );
+    assert!(
+        matches!(result, Err(Error::Invariant(message)) if message.contains("device key path"))
+    );
+}

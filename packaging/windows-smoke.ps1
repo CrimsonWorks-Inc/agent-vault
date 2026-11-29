@@ -128,6 +128,18 @@ try {
     if ($service.StartName -ne 'NT SERVICE\agent-vault' -or $service.State -ne 'Running') { throw 'The SCM did not start the virtual account service' }
     if ((Get-Acl $program).Owner -notmatch 'Administrators$') { throw 'Administrators do not own the installed tree' }
 
+    $dataVault = "$env:ProgramData/agent-vault/vault"
+    $initialVault = (Get-Item -LiteralPath $dataVault -Force).CreationTimeUtc
+    & $cli upgrade
+    if ($LASTEXITCODE -ne 0 -or (Get-Service agent-vault).Status -ne 'Running') { throw 'The elevated upgrade failed' }
+
+    & $cli system-setup uninstall
+    if ($LASTEXITCODE -ne 0) { throw 'Uninstall while retaining the vault failed' }
+    & $cli system-setup install --user $user
+    if ($LASTEXITCODE -ne 0 -or (Get-Service agent-vault).Status -ne 'Running') { throw 'Reinstall with a retained vault failed' }
+    if ((Get-Item -LiteralPath $dataVault -Force).CreationTimeUtc -ne $initialVault) { throw 'Reinstall replaced the retained vault directory' }
+    Write-Host 'Upgrade, uninstall and reinstall with the retained vault passed'
+
     # Use a real standard-user token without depending on a second desktop
     # session. The probe authenticates the pipe and asks Windows to open
     # both the vault and a protected binary with that token.

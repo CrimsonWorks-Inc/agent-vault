@@ -195,7 +195,7 @@ pub mod winacl {
         unsafe {
             use windows_sys::Win32::Foundation::GetLastError;
             use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-            use windows_sys::Win32::Security::LookupAccountNameW;
+            use windows_sys::Win32::Security::{LookupAccountNameW, SidTypeUser};
             let account: Vec<u16> = account_name.encode_utf16().chain([0]).collect();
             let mut sid_len: u32 = 0;
             let mut dom_len: u32 = 0;
@@ -225,6 +225,12 @@ pub mod winacl {
             ) == 0
             {
                 return Err(std::io::Error::last_os_error());
+            }
+            if use_ != SidTypeUser {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "enrollment requires a user account",
+                ));
             }
             let mut wide: *mut u16 = std::ptr::null_mut();
             if ConvertSidToStringSidW(sid.as_mut_ptr().cast(), &mut wide) == 0 {
@@ -282,12 +288,28 @@ pub mod winacl {
         System,
     }
 
+    /// Whether a name addresses a flat endpoint in the local pipe namespace.
+    pub fn is_local_control_pipe(name: &str) -> bool {
+        name.to_ascii_lowercase()
+            .strip_prefix(r"\\.\pipe\")
+            .is_some_and(|suffix| {
+                !suffix.is_empty()
+                    && !suffix.contains("..")
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            })
+    }
+
     /// A local pipe is live if Windows knows its name, including when busy.
     pub fn control_pipe_exists(name: &std::ffi::OsStr) -> bool {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
         use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 
+        if !is_local_control_pipe(&name.to_string_lossy()) {
+            return false;
+        }
         let name: Vec<u16> = name.encode_wide().chain([0]).collect();
         // SAFETY: the pipe name is NUL-terminated and valid for the call.
         unsafe {
@@ -316,13 +338,6 @@ pub mod winacl {
 
     /// Check the owner SID on a regular file opened without following links.
     pub fn owns_regular_file(path: &Path) -> bool {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
-        };
-        use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
-
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         let Ok(file) = crate::platform::open_options_private(&mut options).open(path) else {
@@ -337,8 +352,37 @@ pub mod winacl {
         let Ok(current) = current_user_sid() else {
             return false;
         };
-        // SAFETY: the handle stays open and the descriptor and SID string
-        // are freed with LocalFree after their last use.
+        owner_of(&file).is_some_and(|owner| {
+            owner == current || current_process_sid(true).is_ok_and(|default| default == owner)
+        })
+    }
+
+    /// Read the owner of an existing ordinary directory without following its final link.
+    pub fn directory_owner(path: &Path) -> Option<String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        (meta.is_dir() && !crate::platform::is_link(&meta))
+            .then(|| owner_of(&file))
+            .flatten()
+    }
+
+    fn owner_of(file: &std::fs::File) -> Option<String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+
+        // SAFETY: the handle and descriptor stay live until the SID is copied.
         unsafe {
             let mut owner = std::ptr::null_mut();
             let mut descriptor = std::ptr::null_mut();
@@ -353,26 +397,22 @@ pub mod winacl {
                 &mut descriptor,
             ) != 0
             {
-                return false;
+                return None;
             }
             let mut wide = std::ptr::null_mut();
-            let matches = if ConvertSidToStringSidW(owner, &mut wide) != 0 {
+            let result = if ConvertSidToStringSidW(owner, &mut wide) != 0 {
                 let mut len = 0;
                 while *wide.add(len) != 0 {
                     len += 1;
                 }
                 let owner = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
-                // Windows can appoint the token's default owner group
-                // when an elevated user creates a file.
-                let matches = owner == current
-                    || current_process_sid(true).is_ok_and(|default| default == owner);
                 LocalFree(wide.cast());
-                matches
+                Some(owner)
             } else {
-                false
+                None
             };
             LocalFree(descriptor);
-            matches
+            result
         }
     }
 

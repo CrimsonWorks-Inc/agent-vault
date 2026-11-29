@@ -361,3 +361,27 @@ pub fn assert_placeholder_only(
     }
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_local_write_refuses_a_junction() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = dir.path().join("junction");
+    let cmd = av_store::mlock::winacl::system_folder(av_store::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(matches!(
+        write_file_exclusive(&link, "fixture", false, 0o600),
+        Err(FileError::Symlink(_))
+    ));
+}

@@ -187,7 +187,7 @@ fn decode_chunked(mut data: &[u8]) -> std::io::Result<Vec<u8>> {
 
 /// The control request over the Windows named pipe. Before anything is
 /// sent, the server behind the pipe must be the daemon: on a system
-/// install its process token is the service account, on a dev install it
+/// install its owner is the service account, on a dev install it
 /// is this user's own account. A squatter fails that check and never sees
 /// a byte, passphrase included (docs/windows.md).
 #[cfg(windows)]
@@ -204,9 +204,13 @@ pub fn request_pipe(
 
 #[cfg(windows)]
 pub(crate) fn expected_server_sid() -> std::io::Result<String> {
-    if crate::using_system() {
-        av_daemon::peercred::service_user_sid()
-    } else {
-        av_daemon::peercred::current_user_sid()
+    use av_store::mlock::winacl::{system_folder, SystemFolder};
+    let state = system_folder(SystemFolder::ProgramFiles)?.join("agent-vault/state.json");
+    match std::fs::symlink_metadata(state) {
+        Ok(_) => av_daemon::peercred::service_user_sid(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            av_daemon::peercred::current_user_sid()
+        }
+        Err(error) => Err(error),
     }
 }

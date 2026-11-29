@@ -7,6 +7,7 @@ file = "src/setup.rs"
 from = "    if meta.file_type().is_symlink() {\n        return Err(Die::new(\n            format!(\"refusing to install: {} is a symbolic link.\", src.display()),"
 to = "    if false {\n        return Err(Die::new(\n            format!(\"refusing to install: {} is a symbolic link.\", src.display()),"
 test = "installer_refuses_a_symlinked"
+target = "unix"
 
 [[mutation]]
 name = "the install copy keeps a symlink instead of the target bytes"
@@ -14,6 +15,7 @@ file = "src/setup.rs"
 from = "    std::fs::copy(src, dst)?;"
 to = "    std::os::unix::fs::symlink(src, dst)?;"
 test = "copy_dereference_writes_the_target_bytes"
+target = "unix"
 
 [[mutation]]
 name = "a missing privileged helper falls back to PATH"
@@ -24,6 +26,7 @@ from = '''    Err(format!(
     ))'''
 to = "    Ok(std::path::PathBuf::from(cmd))"
 test = "resolve_bin_is_absolute"
+target = "unix"
 
 [[mutation]]
 name = "an unknown helper is run by its bare name"
@@ -33,6 +36,7 @@ from = '''        return Err(format!(
         ));'''
 to = "        return Ok(std::path::PathBuf::from(cmd));"
 test = "resolve_bin_is_absolute"
+target = "unix"
 
 [[mutation]]
 name = "the installer will install the app directory over itself"
@@ -40,6 +44,7 @@ file = "src/setup.rs"
 from = "    source == app || source.starts_with(&app) || app.starts_with(&source)"
 to = "    false"
 test = "self_install_and_systemd"
+target = "unix"
 
 [[mutation]]
 name = "a reinstall starts systemd instead of restarting it"
@@ -47,6 +52,7 @@ file = "src/setup.rs"
 from = '&["restart", "agent-vault.service"]'
 to = '&["start", "agent-vault.service"]'
 test = "self_install_and_systemd"
+target = "unix"
 
 [[mutation]]
 name = "an installer without --from is treated as able to upgrade itself"
@@ -54,6 +60,7 @@ file = "src/commands.rs"
 from = "contains_bytes(bytes, marker_js) || contains_bytes(bytes, marker_rs)"
 to = "true"
 test = "self_install_and_systemd"
+target = "unix"
 
 [[mutation]]
 name = "CLI accepts secret-bearing command-line flags"
@@ -210,6 +217,7 @@ file = "src/files.rs"
 from = "                if !st.file_type().is_file() || st.uid() != euid() {"
 to = "                if false && (!st.file_type().is_file() || st.uid() != euid()) {"
 test = "force_refuses_a_symlink"
+target = "unix"
 
 [[mutation]]
 name = "env and exec write whatever the batch answered, unchecked"
@@ -246,6 +254,7 @@ from = '''    #[cfg(unix)]
     let text = if line.ends_with'''
 to = '''    let text = if line.ends_with'''
 test = "append_tightens_the_mode_to_0600"
+target = "unix"
 
 [[mutation]]
 name = "the final check accepts a placeholder for another session"
@@ -330,6 +339,7 @@ file = "src/watch.rs"
 from = '''        "display notification (item 1 of argv) with title \"agent-vault\"",'''
 to = '''        "display notification \"${text}\" with title \"agent-vault\"",'''
 test = "notify_script_passes_text_as_argv"
+target = "unix"
 
 [[mutation]]
 name = "CLI watch omits notification control-character stripping"
@@ -470,6 +480,7 @@ to = '''    {
         ao.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }'''
 test = "append_refuses_a_fifo_without_hanging"
+target = "unix"
 
 [[mutation]]
 name = "CLI appendLineExclusive lets a fifo's ENXIO through as an unclassified error"
@@ -477,6 +488,7 @@ file = "src/files.rs"
 from = "            if os_eq(&e, libc::ELOOP) || os_eq(&e, libc::ENXIO) {"
 to = "            if os_eq(&e, libc::ELOOP) {"
 test = "append_refuses_a_fifo_without_hanging"
+target = "unix"
 
 [[mutation]]
 name = "CLI session show reads --markdown=yes as an ordinary display flag"
@@ -630,6 +642,7 @@ file = "src/commands.rs"
 from = "        if installer_supports_from(&bytes) {"
 to = "        if installer_supports_from(&bytes) && !installer_runs_inside_app(root_owned) {"
 test = "upgrade_print_only_names_an_installer_and_source_install_app_accepts"
+target = "unix"
 
 [[mutation]]
 name = "upgrade bootstraps with the debug installer beside the CLI"
@@ -704,6 +717,7 @@ from = """    install_service(ctx, &enrolled, &mut state)?;
 to = """    save_state(ctx, &mut state)?;
     install_service(ctx, &enrolled, &mut state)?;"""
 test = "install_dry_run_records_and_saves_state"
+target = "unix"
 
 [[mutation]]
 name = "install_app copies the rust bins from the app it is about to replace"
@@ -732,6 +746,7 @@ file = "src/setup.rs"
 from = "    save_state(ctx, &mut state)?;"
 to = "    let _ = (&ctx, &state);"
 test = "install_dry_run_records_and_saves_state"
+target = "unix"
 
 # Release-directory installs (a download or a Homebrew keg).
 
@@ -741,6 +756,7 @@ file = "src/setup.rs"
 from = "    let real = exe.canonicalize().ok()?;"
 to = "    let real = exe.to_path_buf();"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "any directory counts as a release directory"
@@ -748,6 +764,7 @@ file = "src/setup.rs"
 from = '''    dir.join("agent-vault-daemon").exists() && dir.join("agent-vault-setup").exists()'''
 to = "    true"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "a release directory beside the CLI wins over the checkout it runs in"
@@ -759,6 +776,7 @@ to = '''        if false && crate::setup::is_checkout(dir) {
             return checkout;
         }'''
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "-h is not help"
@@ -808,6 +826,7 @@ file = "src/commands.rs"
 from = "        if !in_checkout && !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 to = "        if checkout.is_err() && !in_checkout && !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 [[mutation]]
 name = "a debug build inside a checkout is installed as a release"
@@ -815,6 +834,7 @@ file = "src/commands.rs"
 from = "        if !in_checkout && !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 to = "        if !is_installed_app(dir.parent().unwrap_or(&dir)) {"
 test = "a_release_directory_is_an_install_source"
+target = "unix"
 
 # Touch ID in the companion: the CLI's two companion modes, 2026-11-23.
 
@@ -904,6 +924,7 @@ file = "src/mac_apps.rs"
 from = '    check_download(&read_capped(dmg, p.max_dmg)?, sums_text, &name)?;'
 to = '    let _ = (read_capped(dmg, p.max_dmg)?, sums_text);'
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install ignores a failed provenance check"
@@ -911,6 +932,7 @@ file = "src/mac_apps.rs"
 from = '    if built_here == Some(false) {'
 to = '    if built_here == Some(false) && false {'
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install skips the app's id and version"
@@ -918,6 +940,7 @@ file = "src/mac_apps.rs"
 from = '    check_app(p, &info, VERSION)?;'
 to = '    let _ = &info;'
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install skips the app's code signature"
@@ -927,6 +950,7 @@ from = '''    if !run_quiet(
 to = '''    if false && !run_quiet(
         "/usr/bin/codesign",'''
 test = "mac_apps::tests::a_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install keeps a copy macOS will not open"
@@ -943,6 +967,7 @@ from = '''        if !p.quit_to_replace {
         }'''
 to = ''
 test = "mac_apps::tests::an_open_browser_is_not_replaced"
+target = "unix"
 
 [[mutation]]
 name = "browser install reads Chromium's version as the release"
@@ -950,6 +975,7 @@ file = "src/mac_apps.rs"
 from = '        version: key(p.release_key)?,'
 to = '        version: key("CFBundleShortVersionString")?,'
 test = "mac_apps::tests::a_browser_dmg_is_installed_only_once_every_check_passes"
+target = "unix"
 
 [[mutation]]
 name = "companion install does not see the quarantine mark"
@@ -959,3 +985,51 @@ from = '''            "-p".as_ref(),
 to = '''            "-p".as_ref(),
             "com.apple.quarantine-not".as_ref(),'''
 test = "mac_apps::tests::the_quarantine_mark_is_seen"
+target = "unix"
+
+[[mutation]]
+name = "the Windows installer trusts a planted directory"
+file = "src/setup.rs"
+from = '''Ok(_) => Err(Die::msg(format!(
+            "refusing an untrusted existing directory at {}",
+            path.display()
+        ))),'''
+to = '''Ok(_) => Ok(true),'''
+test = "an_untrusted_existing_install_directory_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "the Windows install directory admits authenticated writers"
+file = "src/setup.rs"
+from = '''(A;OICI;0x1200a9;;;BU)";'''
+to = '''(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;AU)";'''
+test = "installed_directories_have_protected_admin_owned_acls"
+target = "windows"
+
+[[mutation]]
+name = "the Windows system vault admits authenticated users"
+file = "src/setup.rs"
+from = '''format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})")'''
+to = '''format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})(A;OICI;FA;;;AU)")'''
+test = "installed_directories_have_protected_admin_owned_acls"
+target = "windows"
+
+[[mutation]]
+name = "doctor accepts the Windows vault with a public DACL"
+file = "src/commands.rs"
+from = '''av_store::mlock::winacl::dacl_is_private(path).unwrap_or(false)'''
+to = '''av_store::mlock::winacl::dacl_is_private(path).unwrap_or(false) || path.is_dir()'''
+test = "doctor_rejects_a_public_vault_dacl"
+target = "windows"
+
+[[mutation]]
+name = "the Windows CLI permits a junction as a new local file"
+file = "src/files.rs"
+from = '''if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
+            return Err(FileError::Symlink(shown.clone()));
+        }'''
+to = '''if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m) && !m.is_dir()) {
+            return Err(FileError::Symlink(shown.clone()));
+        }'''
+test = "a_local_write_refuses_a_junction"
+target = "windows"

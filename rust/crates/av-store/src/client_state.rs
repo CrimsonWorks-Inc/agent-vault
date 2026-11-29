@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(left.len(), 1);
     }
 
-    #[cfg(unix)] // Creating symlinks on Windows needs a privilege CI lacks.
+    #[cfg(unix)] // Exercises Unix symlink semantics. Windows reparse points are covered separately.
     #[test]
     fn a_symlinked_state_file_is_replaced_not_followed() {
         let (d, p) = tmp();

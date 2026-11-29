@@ -423,7 +423,7 @@ fn is_root() -> bool {
 /// `None` when `id -u` fails. Callers treat that as root (fail closed).
 #[cfg(windows)]
 fn current_uid() -> Option<u32> {
-    Some(av_daemon::peercred::effective_uid())
+    av_daemon::peercred::effective_uid()
 }
 
 #[cfg(unix)]
@@ -1143,6 +1143,7 @@ fn checkout_from(ctx: &Ctx) -> Result<PathBuf, Die> {
 /// The directory holding `exe`, symlinks resolved, when it is a release
 /// directory. Homebrew puts links in its bin directory; the files to install
 /// are the ones they point at, so the printed `--from` names those.
+#[cfg(any(unix, test))]
 pub(crate) fn release_dir_beside(exe: &Path) -> Option<PathBuf> {
     let real = exe.canonicalize().ok()?;
     let dir = real.parent()?.to_path_buf();
@@ -1151,6 +1152,7 @@ pub(crate) fn release_dir_beside(exe: &Path) -> Option<PathBuf> {
 
 /// Resolve every existing prefix, so `/var` and `/private/var` compare equal
 /// on macOS even when the final component does not exist yet.
+#[cfg(any(unix, test))]
 pub(crate) fn canonical_prefix(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -1266,6 +1268,7 @@ pub(crate) fn install_app_accepts(installer: &Path, source: &Path, app: &Path) -
 /// install copies only the release binaries built there
 /// (`rust/target/release`); nothing else from the checkout reaches the
 /// root-owned tree.
+#[cfg(any(unix, test))]
 pub(crate) fn is_checkout(dir: &Path) -> bool {
     dir.join("rust/Cargo.toml").is_file() && dir.join("rust/crates/av-cli").is_dir()
 }
@@ -1273,6 +1276,7 @@ pub(crate) fn is_checkout(dir: &Path) -> bool {
 /// A release directory: the binaries themselves, as in a release download
 /// or a Homebrew keg. Whether each is a regular file is checked when it is
 /// copied ([`require_regular_daemon`]).
+#[cfg(any(unix, test))]
 pub(crate) fn is_release_dir(dir: &Path) -> bool {
     dir.join("agent-vault-daemon").exists() && dir.join("agent-vault-setup").exists()
 }
@@ -1285,6 +1289,7 @@ pub(crate) fn is_install_source(dir: &Path) -> bool {
 
 /// The directory whose binaries an install copies: a checkout's
 /// `rust/target/release`, or a release directory itself.
+#[cfg(any(unix, test))]
 pub(crate) fn release_dir_of(source: &Path) -> PathBuf {
     if is_checkout(source) {
         source.join("rust/target/release")
@@ -2288,6 +2293,12 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     let data_root = vault
         .parent()
         .ok_or_else(|| Die::msg("invalid system vault path"))?;
+    if ctx.dry && root.join("state.json").is_file() {
+        say("would stage both replacement binaries under the protected install tree");
+        say("would stop agent-vault, swap the bin directory, and restart the service");
+        say("would restore the previous binaries and restart if the upgrade fails");
+        return Ok(());
+    }
     if ctx.dry {
         say(&format!(
             "would create {} owned by Administrators and grant users read/execute",
@@ -2318,46 +2329,12 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
         None => av_store::mlock::winacl::current_user_sid(),
     }
     .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
-    // Refuse existing directories instead of trusting their owners, ACLs, or
-    // reparse points. ProgramData permits ordinary users to create folders.
-    if std::fs::symlink_metadata(data_root).is_ok() || std::fs::symlink_metadata(&root).is_ok() {
-        return Err(Die::msg("the install or data directory already exists; inspect it as an administrator before installing"));
+    if win_existing_dir(&root, &["S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"])? {
+        return win_upgrade(ctx, &root, &src);
     }
 
     use av_store::mlock::winacl::{create_secured_dir, service_sid};
-    create_secured_dir(
-        &root,
-        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
-    )?;
-    std::fs::create_dir(&bin_dir)?;
-    for name in ["agent-vault.exe", "agent-vault-daemon.exe"] {
-        let from = src.join(name);
-        if !std::fs::symlink_metadata(&from)?.is_file() {
-            return Err(Die::msg(format!(
-                "expected a regular binary at {}",
-                from.display()
-            )));
-        }
-        // Create a fresh file under the protected tree. Copying only its
-        // bytes ensures its ACL comes from this directory, not the ZIP.
-        let mut source = std::fs::OpenOptions::new();
-        source.read(true);
-        let mut source = av_store::platform::open_options_private(&mut source).open(from)?;
-        if av_store::platform::is_link(&source.metadata()?) {
-            return Err(Die::msg("the source binary is a reparse point"));
-        }
-        let mut target = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(bin_dir.join(name))?;
-        std::io::copy(&mut source, &mut target)?;
-        target.sync_all()?;
-    }
-    step(
-        ctx,
-        &format!("installed the binaries in {}", bin_dir.display()),
-    );
-
+    let mut rollback = WinInstallRollback::default();
     use windows_service::service::{
         ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceType,
     };
@@ -2379,19 +2356,37 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
                 account_name: Some(r"NT SERVICE\agent-vault".into()),
                 account_password: None,
             },
-            ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+            ServiceAccess::START
+                | ServiceAccess::QUERY_STATUS
+                | ServiceAccess::CHANGE_CONFIG
+                | ServiceAccess::STOP
+                | ServiceAccess::DELETE,
         )
         .map_err(win_service_error)?;
+    rollback.service = Some(service);
     let service_sid = service_sid("agent-vault")
         .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
-    create_secured_dir(
-        data_root,
-        &format!("O:BAD:P(A;OICI;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{service_sid})"),
-    )?;
-    create_secured_dir(
-        &vault,
-        &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})"),
-    )?;
+    let has_data = win_existing_dir(data_root, &["S-1-5-18", "S-1-5-32-544", &service_sid])?;
+    let has_vault = has_data && win_existing_dir(&vault, &["S-1-5-18", &service_sid])?;
+    create_secured_dir(&root, WIN_INSTALL_DACL)?;
+    rollback.root = Some(root.clone());
+    win_copy_bins(&src, &bin_dir)?;
+    step(
+        ctx,
+        &format!("installed the binaries in {}", bin_dir.display()),
+    );
+
+    if !has_data {
+        create_secured_dir(
+            data_root,
+            &format!("O:BAD:P(A;OICI;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{service_sid})"),
+        )?;
+        rollback.data_root = Some(data_root.to_path_buf());
+    }
+    if !has_vault {
+        create_secured_dir(&vault, &win_vault_dacl(&service_sid))?;
+        rollback.vault = Some(vault.clone());
+    }
     step(
         ctx,
         &format!(
@@ -2432,9 +2427,234 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     });
     std::fs::write(root.join("state.json"), state.to_string())?;
     step(ctx, &format!("enrolled {enrolled_name}"));
-    service.start::<&str>(&[]).map_err(win_service_error)?;
-    win_wait_for(&service, windows_service::service::ServiceState::Running)?;
+    win_start(rollback.service.as_ref().expect("registered service"))?;
+    win_restart_policy(rollback.service.as_ref().expect("registered service"))?;
+    rollback.complete = true;
     step(ctx, "started the service");
+    Ok(())
+}
+
+#[cfg(windows)]
+const WIN_INSTALL_DACL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+#[cfg(windows)]
+fn win_vault_dacl(service_sid: &str) -> String {
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{service_sid})")
+}
+
+#[cfg(windows)]
+fn win_existing_dir(path: &Path, principals: &[&str]) -> Result<bool, Die> {
+    use av_store::mlock::winacl::{dacl_matches, directory_owner};
+    match std::fs::symlink_metadata(path) {
+        Ok(meta)
+            if meta.is_dir()
+                && !av_store::platform::is_link(&meta)
+                && directory_owner(path).as_deref() == Some("S-1-5-32-544")
+                && dacl_matches(path, principals)? =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(Die::msg(format!(
+            "refusing an untrusted existing directory at {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Die::from(error)),
+    }
+}
+
+#[cfg(windows)]
+fn win_copy_bins(src: &Path, bin_dir: &Path) -> Result<(), Die> {
+    std::fs::create_dir(bin_dir)?;
+    for name in ["agent-vault.exe", "agent-vault-daemon.exe"] {
+        let from = src.join(name);
+        if !std::fs::symlink_metadata(&from)?.is_file() {
+            return Err(Die::msg(format!(
+                "expected a regular binary at {}",
+                from.display()
+            )));
+        }
+        // Create a fresh file under the protected tree. Copying only its
+        // bytes ensures its ACL comes from this directory, not the ZIP.
+        let mut source = std::fs::OpenOptions::new();
+        source.read(true);
+        let mut source = av_store::platform::open_options_private(&mut source).open(from)?;
+        if av_store::platform::is_link(&source.metadata()?) {
+            return Err(Die::msg("the source binary is a reparse point"));
+        }
+        let mut target = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(bin_dir.join(name))?;
+        std::io::copy(&mut source, &mut target)?;
+        target.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_start(service: &windows_service::service::Service) -> Result<(), Die> {
+    service.start::<&str>(&[]).map_err(win_service_error)?;
+    win_wait_for(service, windows_service::service::ServiceState::Running)
+}
+
+#[cfg(windows)]
+fn win_stop(service: &windows_service::service::Service) -> Result<(), Die> {
+    use windows_service::service::ServiceState;
+    let status = service.query_status().map_err(win_service_error)?;
+    if status.current_state != ServiceState::Stopped {
+        if status.current_state != ServiceState::StopPending {
+            service.stop().map_err(win_service_error)?;
+        }
+        win_wait_for(service, ServiceState::Stopped)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn win_restart_policy(service: &windows_service::service::Service) -> Result<(), Die> {
+    use windows_service::service::{
+        ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    };
+    let actions = [2, 5, 15].map(|delay| ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: std::time::Duration::from_secs(delay),
+    });
+    service
+        .update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(std::time::Duration::from_secs(86400)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(actions.to_vec()),
+        })
+        .map_err(win_service_error)
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WinInstallRollback {
+    root: Option<PathBuf>,
+    data_root: Option<PathBuf>,
+    vault: Option<PathBuf>,
+    service: Option<windows_service::service::Service>,
+    complete: bool,
+}
+
+#[cfg(windows)]
+impl Drop for WinInstallRollback {
+    fn drop(&mut self) {
+        if self.complete {
+            return;
+        }
+        if let Some(service) = self.service.take() {
+            if let Err(error) =
+                win_stop(&service).and_then(|()| service.delete().map_err(win_service_error))
+            {
+                eprintln!(
+                    "could not roll back the service registration: {}",
+                    error.message
+                );
+                return;
+            }
+        }
+        for path in [&self.vault, &self.data_root, &self.root]
+            .into_iter()
+            .flatten()
+        {
+            if let Err(error) = std::fs::remove_dir_all(path) {
+                eprintln!(
+                    "could not remove {} during rollback: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_upgrade(ctx: &Ctx, root: &Path, src: &Path) -> Result<(), Die> {
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let exe = std::fs::canonicalize(std::env::current_exe()?)?;
+    if exe.starts_with(std::fs::canonicalize(root)?) {
+        return Err(Die::msg(
+            "run the upgrade from the extracted release, outside the installed tree",
+        ));
+    }
+    let state_path = root.join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path)?)
+        .map_err(|error| Die::msg(format!("cannot read the installed state: {error}")))?;
+    if value(&ctx.args, "port").is_some() {
+        return Err(Die::msg("upgrades preserve the service port"));
+    }
+    if let Some(user) = value(&ctx.args, "user") {
+        let sid = av_store::mlock::winacl::sid_for_account(user)?;
+        if state
+            .get("enrolled_sid")
+            .and_then(serde_json::Value::as_str)
+            != Some(sid.as_str())
+        {
+            return Err(Die::msg("upgrades preserve the enrolled user"));
+        }
+    }
+    state["version"] = serde_json::Value::String(env!("CARGO_PKG_VERSION").into());
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(win_service_error)?;
+    let service = manager
+        .open_service(
+            "agent-vault",
+            ServiceAccess::START
+                | ServiceAccess::STOP
+                | ServiceAccess::QUERY_STATUS
+                | ServiceAccess::CHANGE_CONFIG,
+        )
+        .map_err(win_service_error)?;
+    // Stage both binaries before taking the service down. Keep the old
+    // directory until SCM reports that the replacement is running.
+    let stage = tempfile::Builder::new()
+        .prefix(".upgrade-")
+        .tempdir_in(root)?;
+    let new = stage.path().join("new");
+    let old = stage.path().join("old");
+    let bin = root.join("bin");
+    let new_state = stage.path().join("state.json");
+    std::fs::write(&new_state, state.to_string())?;
+    win_copy_bins(src, &new)?;
+    win_restart_policy(&service)?;
+    win_stop(&service)?;
+    if let Err(error) = std::fs::rename(&bin, &old) {
+        win_start(&service)?;
+        return Err(Die::from(error));
+    }
+    let mut switched = false;
+    let result = (|| {
+        std::fs::rename(&new, &bin)?;
+        switched = true;
+        win_start(&service)?;
+        std::fs::rename(&new_state, &state_path)?;
+        Ok::<(), Die>(())
+    })();
+    if let Err(error) = result {
+        let rollback = (|| -> Result<(), Die> {
+            win_stop(&service)?;
+            if switched {
+                std::fs::rename(&bin, &new)?;
+            }
+            std::fs::rename(&old, &bin)?;
+            win_start(&service)
+        })();
+        if let Err(rollback) = rollback {
+            let recovery = stage.keep();
+            return Err(Die::msg(format!(
+                "upgrade failed ({}); rollback failed ({}); recovery files are in {}",
+                error.message,
+                rollback.message,
+                recovery.display()
+            )));
+        }
+        return Err(error);
+    }
+    step(ctx, "updated the binaries and restarted the service");
     Ok(())
 }
 
@@ -2451,7 +2671,7 @@ fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
         }
         return Ok(());
     }
-    use windows_service::service::{ServiceAccess, ServiceState};
+    use windows_service::service::ServiceAccess;
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
     use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
 
@@ -2462,13 +2682,7 @@ fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
         ServiceAccess::STOP | ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE,
     ) {
         Ok(service) => {
-            let status = service.query_status().map_err(win_service_error)?;
-            if status.current_state != ServiceState::Stopped {
-                if status.current_state != ServiceState::StopPending {
-                    service.stop().map_err(win_service_error)?;
-                }
-                win_wait_for(&service, ServiceState::Stopped)?;
-            }
+            win_stop(&service)?;
             service.delete().map_err(win_service_error)?;
         }
         Err(windows_service::Error::Winapi(error))
@@ -2540,4 +2754,30 @@ fn win_status(_ctx: &Ctx) -> Result<(), Die> {
         ));
     }
     Ok(())
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn an_untrusted_existing_install_directory_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!win_existing_dir(&dir.path().join("missing"), &[]).unwrap());
+    assert!(matches!(win_existing_dir(dir.path(), &[]), Err(error)
+        if error.message.contains("untrusted existing directory")));
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn installed_directories_have_protected_admin_owned_acls() {
+    use av_store::mlock::winacl::{create_secured_dir, dacl_matches, directory_owner};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("install");
+    create_secured_dir(&root, WIN_INSTALL_DACL).unwrap();
+    assert_eq!(directory_owner(&root).as_deref(), Some("S-1-5-32-544"));
+    assert!(dacl_matches(&root, &["S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"]).unwrap());
+
+    let vault = temp.path().join("vault");
+    let user = av_store::mlock::winacl::current_user_sid().unwrap();
+    create_secured_dir(&vault, &win_vault_dacl(&user)).unwrap();
+    assert_eq!(directory_owner(&vault).as_deref(), Some("S-1-5-32-544"));
+    assert!(dacl_matches(&vault, &["S-1-5-18", &user]).unwrap());
 }

@@ -35,6 +35,7 @@ pub struct Options {
     only: Vec<String>,
     keep: bool,
     scoped: bool,
+    platform_only: bool,
 }
 
 impl Options {
@@ -45,6 +46,7 @@ impl Options {
             match a.as_str() {
                 "--keep" => o.keep = true,
                 "--scoped" => o.scoped = true,
+                "--platform-only" => o.platform_only = true,
                 "--only" => o.only.push(it.next().ok_or("--only needs a name")?.clone()),
                 s if s.starts_with("--only=") => o.only.push(s["--only=".len()..].to_string()),
                 other => return Err(format!("unknown option `{other}`")),
@@ -106,11 +108,18 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         }
         mutations.retain(|m| opts.only.contains(&m.name));
     }
-    mutations.retain(|m| {
-        m.target
-            .as_deref()
-            .is_none_or(|target| target == std::env::consts::FAMILY)
+    let selected = mutations.len();
+    mutations.retain(|m| match m.target.as_deref() {
+        Some(target) => target == std::env::consts::FAMILY,
+        None => !opts.platform_only,
     });
+    println!(
+        "mutation: skipped {} entries outside the requested host scope",
+        selected - mutations.len()
+    );
+    if opts.platform_only && mutations.is_empty() {
+        return Err("no entries explicitly target this host platform".into());
+    }
     if mutations.is_empty() {
         println!("mutation: no entries in crates/*/mutations.toml");
         return Ok(true);
@@ -122,7 +131,7 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(600));
 
-    let copy = TempTree::new(opts.keep)?;
+    let copy = TempTree::new(opts.keep || opts.platform_only)?;
     let tree = copy.path.join("rust");
     copy_tree(&root, &tree).map_err(|e| format!("copying {}: {e}", root.display()))?;
     copy_repo_inputs(&root, &copy.path)?;
@@ -141,18 +150,30 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
 
     // The unmutated tree has to be green, or every mutant looks caught.
     let base_log = logs.join("baseline.log");
-    match cargo_test(&tree, &target, None, None, timeout, &base_log)? {
-        Outcome::Missed => {} // tests passed: the baseline is green
-        other => {
-            return Err(format!(
-                "the unmutated tests are not green ({other:?}); fix them first. Log: {}",
-                base_log.display()
-            ))
-        }
+    if !opts.platform_only {
+        check_baseline(
+            cargo_test(&tree, &target, None, None, (timeout, false), &base_log)?,
+            &base_log,
+        )?;
     }
-
     let mut bad = 0usize;
     for (i, m) in mutations.iter().enumerate() {
+        let filter = m.test.as_deref();
+        let package = (opts.scoped || opts.platform_only).then_some(m.crate_name.as_str());
+        let settings = (timeout, opts.platform_only);
+        if opts.platform_only {
+            if filter.is_none() {
+                return Err(format!(
+                    "platform mutation '{}' needs a unit test filter",
+                    m.name
+                ));
+            }
+            let baseline = logs.join(format!("{i:03}-baseline.log"));
+            check_baseline(
+                cargo_test(&tree, &target, package, filter, settings, &baseline)?,
+                &baseline,
+            )?;
+        }
         let path = tree.join(&m.rel_file);
         let original = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // Validate and apply the same anchors in LF and CRLF checkouts.
@@ -161,14 +182,17 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         fs::write(&path, &mutated).map_err(|e| format!("{}: {e}", path.display()))?;
         let log = logs.join(format!("{i:03}.log"));
         let started = Instant::now();
-        let package = opts.scoped.then_some(m.crate_name.as_str());
-        let result = cargo_test(&tree, &target, package, m.test.as_deref(), timeout, &log);
+        let result = cargo_test(&tree, &target, package, filter, settings, &log);
         // Restore before anything else, even if the run itself errored.
         fs::write(&path, &original).map_err(|e| format!("{}: {e}", path.display()))?;
         let outcome = result?;
         let secs = started.elapsed().as_secs();
         let label = match outcome {
             Outcome::Caught => "caught".to_string(),
+            Outcome::CaughtTimeout if opts.platform_only => {
+                bad += 1;
+                format!("INVALID: timed out (log: {})", log.display())
+            }
             Outcome::CaughtTimeout => format!("caught (timed out after {}s)", timeout.as_secs()),
             Outcome::Missed => {
                 bad += 1;
@@ -194,6 +218,17 @@ fn run_inner(opts: &Options) -> Result<bool, String> {
         println!("mutation: rerun with --keep to inspect the logs");
     }
     Ok(bad == 0)
+}
+
+fn check_baseline(outcome: Outcome, log: &Path) -> Result<(), String> {
+    if outcome == Outcome::Missed {
+        Ok(())
+    } else {
+        Err(format!(
+            "the unmutated test did not pass ({outcome:?}). Log: {}",
+            log.display()
+        ))
+    }
 }
 
 /// Read and validate every `crates/*/mutations.toml`.
@@ -300,7 +335,7 @@ fn cargo_test(
     target: &Path,
     package: Option<&str>,
     filter: Option<&str>,
-    timeout: Duration,
+    (timeout, lib_only): (Duration, bool),
     log: &Path,
 ) -> Result<Outcome, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -315,9 +350,16 @@ fn cargo_test(
         Ok((Stdio::from(f), Stdio::from(g)))
     };
 
+    let args = |no_run| {
+        let mut args = cargo_test_args(package, no_run);
+        if lib_only {
+            args.extend(["--lib".into(), "--locked".into()]);
+        }
+        args
+    };
     let (o, e) = logf()?;
     let built = Command::new(&cargo)
-        .args(cargo_test_args(package, true))
+        .args(args(true))
         .current_dir(tree)
         .env("CARGO_TARGET_DIR", target)
         .env("CARGO_BUILD_JOBS", &jobs)
@@ -331,7 +373,7 @@ fn cargo_test(
 
     let (o, e) = logf()?;
     let mut cmd = Command::new(&cargo);
-    cmd.args(cargo_test_args(package, false));
+    cmd.args(args(false));
     if let Some(f) = filter {
         cmd.args(["--", f]);
     }
@@ -346,6 +388,16 @@ fn cargo_test(
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            if lib_only {
+                let output = fs::read_to_string(log).map_err(|error| error.to_string())?;
+                if !output.lines().any(|line| {
+                    line.strip_prefix("running ")
+                        .and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok())
+                        .is_some_and(|n| n > 0)
+                }) {
+                    return Err(format!("no matching tests ran. Log: {}", log.display()));
+                }
+            }
             return Ok(if status.success() {
                 Outcome::Missed
             } else {

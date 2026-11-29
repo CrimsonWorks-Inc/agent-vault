@@ -12,7 +12,7 @@
 //! (the runner, the control-socket client, the install paths,
 //! `sessionRetry`, `COMMAND_NAMES`); [`cli`] is the command tree;
 //! [`commands`] the handlers that live in `index.js`.
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod argv;
 pub mod cli;
@@ -578,7 +578,7 @@ impl Context {
                 e.to_string()
             },
             exit: Exit::DaemonUnreachable,
-            next: Some("agent-vault daemon".into()),
+            next: Some("Run Get-Service agent-vault in PowerShell and check for an unexpected process holding the control pipe.".into()),
             problem: None,
             skew: false,
         })?;
@@ -921,7 +921,7 @@ pub(crate) fn root_is_allowed(allow_root: Option<&str>, uid: Option<u32>) -> boo
 fn own_uid() -> Option<u32> {
     // No uid on Windows: 1 means "not the administrator the refusal is
     // about" unless the token is elevated, which peercred reports as 0.
-    Some(av_daemon::peercred::effective_uid())
+    av_daemon::peercred::effective_uid()
 }
 
 #[cfg(unix)]

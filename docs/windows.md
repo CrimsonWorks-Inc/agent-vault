@@ -10,8 +10,8 @@ are shared with macOS and Linux.
 | System vault | `%ProgramData%\agent-vault\vault` has a protected, inheritable DACL for the service SID and SYSTEM. |
 | Dev vault | The default is `%LOCALAPPDATA%\agent-vault`. Its DACL limits access to the current user and SYSTEM. |
 | Control | The local named pipe `\\.\pipe\agent-vault` carries the same HTTP requests. Set `AV_PIPE` on both sides to use another local pipe name. |
-| Client identity | The pipe DACL grants data access to the enrolled user and instance creation to the daemon. The daemon checks the client token SID before parsing HTTP. |
-| Server identity | The CLI checks the user SID of the connected pipe server process before sending HTTP, including a passphrase. It expects the service SID for a system install and its own SID for dev mode. The daemon requests the first pipe instance and fails startup if the name is taken. |
+| Client identity | The pipe DACL grants data access to the enrolled user and instance creation to the daemon. The daemon checks the effective client token attached to the first pipe read before parsing HTTP. Clients send an identification-only token. A privileged process already impersonating the enrolled user can still authenticate as that user. |
+| Server identity | The CLI reads the owner SID from the connected pipe handle before sending HTTP, including a passphrase. It requires the service SID when a system install exists and its own SID otherwise. The enrolled user gets permission to query that pipe descriptor. The daemon requests the first pipe instance and fails startup if the name is taken. |
 | Install tree | Administrators own `%ProgramFiles%\agent-vault`. Users have read and execute access. |
 | Memory and crashes | The daemon attempts to lock the master key with `VirtualLock`. It sets process error-mode flags and requests a per-user Windows Error Reporting exclusion. Both measures are best effort. |
 
@@ -27,6 +27,21 @@ unrelated user that creates the pipe first can prevent startup. In dev mode,
 another process already running as your account has the same server SID.
 The first passphrase must be set before giving an agent access to the vault.
 
+Windows can persist per-user environment variables through `HKCU\Environment`.
+Clear unexpected `AGENT_VAULT_DIR` and `AV_PIPE` values before opening a new
+shell. These variables can redirect local paths and select another local
+pipe. When a system install exists, the CLI still requires the service
+owner SID on the connected pipe, even if both variables are set. In dev
+mode, an ordinary user process can create a pipe with the expected owner.
+
+The service starts automatically at boot. Windows SCM retries unexpected
+process failures with increasing delays. The daemon retries failed pipe
+accepts while retaining a handle to the pipe name and exits if recovery
+keeps failing. A restart starts the vault in its normal recorded state.
+Use an elevated PowerShell to start or restart the service manually.
+`Get-Service agent-vault` reports whether it is running. A squatter may
+still prevent it from binding after a service stop or process exit.
+
 ## Install
 
 Download `install.ps1` from the [release page](https://github.com/CrimsonWorks-Inc/agent-vault/releases),
@@ -35,11 +50,18 @@ checks SHA256SUMS. If GitHub CLI is available, it also verifies build
 provenance. It requests UAC for setup and enrols your original Windows
 account. The first elevated run depends on the integrity of the downloaded
 installer and extracted binaries. Keep them in a directory you control and
-verify the release before elevating. Add `-DryRun` to see the setup plan
+verify the release before elevating. A DLL planted next to an elevated
+executable can abuse Windows DLL search. The Windows CLI links with
+`/DEPENDENTLOADFLAG:0x800` so the loader resolves its static dependencies
+from System32. This does not secure the downloaded executables themselves
+or every dynamic DLL load. For elevation on a shared account, use the
+manual install from a directory writable only by administrators. The
+published binaries are unsigned. SmartScreen may prompt, and Authenticode
+signing is planned separately. Add `-DryRun` to see the setup plan
 without writing the install tree or registering the service.
 
 For a manual install, verify the ZIP with `Get-FileHash -Algorithm SHA256`
-against the matching SHA256SUMS entry. Extract it into a directory you trust.
+against the matching SHA256SUMS entry. Extract it into an administrator-only directory.
 Open an elevated PowerShell in that directory and run:
 
 ```powershell
@@ -49,6 +71,24 @@ Open an elevated PowerShell in that directory and run:
 
 Replace `COMPUTER\username` with the output of `whoami` in the ordinary
 PowerShell where you will use the CLI. Only one Windows SID is enrolled.
+
+## Upgrade or reinstall
+
+Use the newly extracted, verified release outside the installed directory.
+Run `& '.\bin\agent-vault.exe' upgrade` in an elevated PowerShell. From a
+normal shell it prints the exact elevated setup command. Running
+`system-setup install` again from the extracted release is equivalent. Setup
+stages both binaries inside the protected install tree, stops the service,
+swaps the binary directory, and starts the service. It restores the old
+binaries if the new service fails to start. The service port, enrolled SID
+and vault are preserved. Sessions may be interrupted while it restarts.
+
+After uninstall, run setup with the intended enrolled account. Setup
+reuses a retained vault whose directory security still matches the
+installer's protected layout. It refuses an untrusted existing directory.
+If Windows holds a binary open, close the installed CLI and retry from the
+extracted release. If setup reports rollback failed, keep the recovery
+directory named in the error for an administrator to inspect.
 
 ## Windows 11 checklist
 

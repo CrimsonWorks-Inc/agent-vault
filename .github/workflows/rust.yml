@@ -1,9 +1,6 @@
-# agent-vault (rust/). Format, lint with warnings as errors, test, check
-# dependencies against rust/deny.toml, and run the black-box conformance
-# suite against the built binaries, on Linux and macOS. The toolchain is the
-# one pinned in rust/rust-toolchain.toml. Node is needed for the tests that
-# compare against the frozen JavaScript reference (legacy/js) and for the
-# conformance runner.
+# Format, lint, test and check dependencies on Linux, macOS and Windows.
+# Run Unix black-box conformance and Windows smoke and mutation checks.
+# Node is used by the frozen JavaScript reference tests and conformance runner.
 
 name: rust
 
@@ -107,3 +104,20 @@ jobs:
           $version = (Select-String -Path rust/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           ./packaging/windows-archive.ps1 -Version $version
           ./packaging/windows-smoke.ps1 -Archive "dist/agent-vault-$version-x86_64-pc-windows-msvc.zip"
+
+  windows-mutation:
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: windows-mutation
+      - name: Catch the Windows security mutations
+        run: cargo xtask mutation --platform-only

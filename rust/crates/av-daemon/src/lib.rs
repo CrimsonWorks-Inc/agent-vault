@@ -74,9 +74,11 @@ pub fn run_as_service(
     stop: tokio::sync::oneshot::Receiver<()>,
     ready: impl FnOnce() + 'static,
 ) -> Exit {
-    if !matches!((peercred::current_user_sid(), peercred::service_user_sid()), (Ok(actual), Ok(expected)) if actual == expected)
-        || !std::env::var("AV_ENROLLED_SID").is_ok_and(|sid| peercred::validate_sid(&sid).is_ok())
-    {
+    if !valid_service_identity(
+        peercred::current_user_sid().ok().as_deref(),
+        peercred::service_user_sid().ok().as_deref(),
+        std::env::var("AV_ENROLLED_SID").ok().as_deref(),
+    ) {
         eprintln!(
             "agent-vault-daemon: the service requires its virtual account and a valid enrolled SID"
         );
@@ -89,6 +91,27 @@ pub fn run_as_service(
             ready: Box::new(ready),
         }),
     )
+}
+
+#[cfg(windows)]
+fn valid_service_identity(
+    actual: Option<&str>,
+    expected: Option<&str>,
+    enrolled: Option<&str>,
+) -> bool {
+    matches!((actual, expected), (Some(actual), Some(expected)) if actual == expected)
+        && enrolled.is_some_and(|sid| peercred::validate_sid(sid).is_ok())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn service_start_requires_its_virtual_account_and_a_valid_enrollment() {
+    let service = Some("S-1-5-80-123");
+    let user = Some("S-1-5-21-123");
+    assert!(valid_service_identity(service, service, user));
+    assert!(!valid_service_identity(user, service, user));
+    assert!(!valid_service_identity(None, None, user));
+    assert!(!valid_service_identity(service, service, Some("WD")));
 }
 
 fn run_daemon(
@@ -255,6 +278,7 @@ async fn run(
         eprintln!("agent-vault-daemon: {e}");
         return Exit::Failure;
     }
+    #[cfg(unix)]
     println!(
         "agent-vault daemon ready as uid {}",
         peercred::effective_uid()

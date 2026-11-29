@@ -32,8 +32,11 @@ use crate::policy_input::{
 };
 use crate::{
     cli_invocation, client_state_path, load_client_state, remember_created, socket_path,
-    using_system, vault_dir, was_bare, CliError, Context, Outcome, SYSTEM_ROOT, SYSTEM_VAULT,
+    using_system, vault_dir, was_bare, CliError, Context, Outcome, SYSTEM_VAULT,
 };
+
+#[cfg(any(unix, test))]
+use crate::SYSTEM_ROOT;
 
 fn err(message: impl Into<String>, exit: Exit) -> CliError {
     CliError {
@@ -91,6 +94,7 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
 fn checkout_root() -> Result<PathBuf, CliError> {
     let mut starts = vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))];
     if let Ok(exe) = std::env::current_exe() {
@@ -104,11 +108,13 @@ fn checkout_root() -> Result<PathBuf, CliError> {
 /// What `setup` and `upgrade` install from: the checkout this runs in, or,
 /// outside any checkout, the release directory this CLI came from (a
 /// release download or a Homebrew keg).
+#[cfg(unix)]
 fn install_source() -> Result<PathBuf, CliError> {
     let exe = std::env::current_exe().ok();
     install_source_from(checkout_root(), exe.as_deref())
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn install_source_from(
     checkout: Result<PathBuf, CliError>,
     exe: Option<&Path>,
@@ -137,6 +143,7 @@ pub(crate) fn install_source_from(
 /// same directory), is skipped so a later start can still be a checkout; a
 /// checkout whose own directory is named `app` is not that tree. The error
 /// is only when no start finds a checkout and one of them was the app.
+#[cfg(any(unix, test))]
 pub(crate) fn resolve_checkout_root(starts: &[PathBuf]) -> Result<PathBuf, CliError> {
     let mut saw_installed = false;
     for start in starts {
@@ -169,11 +176,13 @@ pub(crate) fn resolve_checkout_root(starts: &[PathBuf]) -> Result<PathBuf, CliEr
 /// True when `dir` is the installed app, `<SYSTEM_ROOT>/app`. The comparison
 /// is canonical, so the `/var` and `/private/var` spellings match. A checkout
 /// that happens to be named `app` does not.
+#[cfg(any(unix, test))]
 pub(crate) fn is_installed_app(dir: &Path) -> bool {
     crate::setup::canonical_prefix(dir)
         == crate::setup::canonical_prefix(&PathBuf::from(SYSTEM_ROOT).join("app"))
 }
 
+#[cfg(unix)]
 fn setup_bin() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -680,7 +689,35 @@ pub(crate) fn passphrase_for_daemon(
     }
 }
 
+/// Upgrade from a newly extracted Windows release.
+#[cfg(windows)]
+pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
+    let exe = std::env::current_exe().map_err(|error| err(error.to_string(), Exit::Failure))?;
+    let installed = std::fs::canonicalize(crate::system_root()).ok();
+    if std::fs::canonicalize(&exe)
+        .ok()
+        .zip(installed)
+        .is_some_and(|(exe, root)| exe.starts_with(root))
+    {
+        return Err(err(
+            "Run upgrade from the newly extracted release outside Program Files.",
+            Exit::Usage,
+        ));
+    }
+    let command = format!(
+        "& '{}' system-setup install",
+        exe.display().to_string().replace('\'', "''")
+    );
+    if ctx.json || args.print_only || av_daemon::peercred::effective_uid() != Some(0) {
+        let display = format!("Run this in an elevated PowerShell:\n  {command}");
+        ctx.out(Some(&display), &json!({ "command": command }));
+        return Ok(0);
+    }
+    Ok(crate::setup::run_setup_argv(&["install".into()]).code())
+}
+
 /// Ports `COMMANDS.upgrade`.
+#[cfg(unix)]
 pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
     if !using_system() {
         return Err(err_next(
@@ -770,12 +807,14 @@ pub async fn upgrade(ctx: &Context, args: &UpgradeArgs) -> Outcome {
 
 /// `upgrade` runs sudo itself only for the root-owned installer and only at
 /// a terminal; otherwise it prints the command.
+#[cfg(any(unix, test))]
 pub(crate) fn upgrade_runs_sudo(using_root: bool, terminal: bool) -> bool {
     using_root && terminal
 }
 
 /// The arguments `upgrade` gives sudo: `-k` first, so sudo asks for the
 /// password or Touch ID every time instead of using a cached session.
+#[cfg(any(unix, test))]
 pub(crate) fn upgrade_sudo_args(installer: &Path, source: &Path) -> Vec<std::ffi::OsString> {
     vec![
         "-k".into(),
@@ -788,12 +827,14 @@ pub(crate) fn upgrade_sudo_args(installer: &Path, source: &Path) -> Vec<std::ffi
 
 /// Whether an installed installer understands `--from`. The JS file is probed
 /// for `value('from')`; a Rust binary is probed for the `--from` flag text.
+#[cfg(any(unix, test))]
 pub(crate) fn installer_supports_from(bytes: &[u8]) -> bool {
     let marker_js: &[u8] = b"value('from')";
     let marker_rs: &[u8] = b"--from";
     contains_bytes(bytes, marker_js) || contains_bytes(bytes, marker_rs)
 }
 
+#[cfg(any(unix, test))]
 fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -801,6 +842,7 @@ fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
 /// True when `path` is `<something>/app/bin/<file>`. The root-owned installer
 /// has this shape. It is safe to run when `--from` names a checkout outside
 /// `app`, because the installed bytes come from that checkout's release dir.
+#[cfg(any(unix, test))]
 pub(crate) fn installer_runs_inside_app(path: &Path) -> bool {
     let Some(bin_dir) = path.parent() else {
         return false;
@@ -818,6 +860,7 @@ pub(crate) fn installer_runs_inside_app(path: &Path) -> bool {
 /// `--from`, and only when that file exists. A debug binary next to the CLI
 /// is not that installer, and a release path that is not on disk is not
 /// named either: both say to build the release first.
+#[cfg(any(unix, test))]
 pub(crate) fn choose_upgrade_installer(
     root_owned: &Path,
     _checkout_installer: &Path,
@@ -843,6 +886,7 @@ pub(crate) fn choose_upgrade_installer(
 
 /// The line `upgrade --print-only` prints, the installer it names, and
 /// whether that installer is the root-owned copy.
+#[cfg(any(unix, test))]
 pub(crate) fn format_upgrade_command(
     root_owned: &Path,
     checkout_installer: &Path,
@@ -3148,10 +3192,13 @@ pub async fn mcp_install(ctx: &Context, args: &McpInstallArgs) -> Outcome {
         })
     });
     let portable = shim.is_some() && scope == "project";
+    #[cfg(unix)]
     let system_bin = Path::new(SYSTEM_ROOT)
         .join("app")
         .join("bin")
         .join("agent-vault");
+    #[cfg(windows)]
+    let system_bin = crate::system_root().join("bin/agent-vault.exe");
     let use_system = !portable && using_system() && system_bin.is_file();
     let current_exe = std::env::current_exe()
         .map(|p| p.display().to_string())
@@ -4025,7 +4072,7 @@ pub async fn doctor(ctx: &Context) -> Outcome {
             }
             #[cfg(windows)]
             if std::fs::metadata(&dir).is_ok() {
-                let ok = av_store::mlock::winacl::dacl_is_private(&dir).unwrap_or(false);
+                let ok = doctor_private_vault(&dir);
                 checks.push((
                     "vault directory admits only you".into(),
                     ok,
@@ -4303,4 +4350,19 @@ fn finish_migrate(ctx: &Context, report: &MigrateReport) -> Outcome {
     }
     println!("{}", lines.join("\n"));
     Ok(0)
+}
+
+#[cfg(windows)]
+fn doctor_private_vault(path: &Path) -> bool {
+    av_store::mlock::winacl::dacl_is_private(path).unwrap_or(false)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn doctor_rejects_a_public_vault_dacl() {
+    let dir = tempfile::tempdir().unwrap();
+    av_store::platform::set_dir_private(dir.path()).unwrap();
+    assert!(doctor_private_vault(dir.path()));
+    av_store::mlock::winacl::protect_path(dir.path(), &["S-1-1-0".into()]).unwrap();
+    assert!(!doctor_private_vault(dir.path()));
 }

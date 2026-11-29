@@ -20,10 +20,11 @@ const USAGE: &str = "\
 usage: cargo xtask <task>
 
 tasks:
-  mutation [--only <name>] [--keep] [--scoped]
+  mutation [--only <name>] [--keep] [--scoped] [--platform-only]
       Apply each entry of crates/*/mutations.toml to a temporary copy of the
       rust/ tree and require `cargo test` to fail. Exits non-zero if any
       mutation survives or no longer applies.
+        --platform-only  run host-specific entries against their library tests
         --only <name>   run just the named mutation (repeatable)
         --keep          keep the temporary copy for inspection
         --scoped        opt in to testing each mutant in its owning crate;

@@ -318,18 +318,28 @@ where
     use tokio::io::AsyncReadExt;
     async move {
         let mut server = first;
+        let mut failures = 0;
         loop {
-            if server.connect().await.is_err() {
-                match crate::peercred::create_pipe(&name, &allowed_sids, false) {
-                    Ok(n) => server = n,
-                    Err(_) => return,
+            let next = match server.connect().await {
+                Ok(()) => crate::peercred::create_pipe(&name, &allowed_sids, false),
+                Err(error) => Err(error),
+            };
+            let mut connected = match next {
+                Ok(next) => std::mem::replace(&mut server, next),
+                Err(error) => {
+                    // Keep a live handle to the name while recovering.
+                    let _ = server.disconnect();
+                    failures += 1;
+                    eprintln!("agent-vault-daemon: control pipe recovery {failures}: {error}");
+                    if failures >= 8 {
+                        // SCM treats unexpected process termination as failure.
+                        std::process::exit(1);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100 * failures)).await;
+                    continue;
                 }
-                continue;
-            }
-            let next = crate::peercred::create_pipe(&name, &allowed_sids, false);
-            let mut connected = server;
-            let Ok(next) = next else { return };
-            server = next;
+            };
+            failures = 0;
             let enrolled = enrolled.clone();
             let handler = handler.clone();
             tokio::spawn(async move {

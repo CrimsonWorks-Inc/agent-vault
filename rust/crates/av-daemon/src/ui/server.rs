@@ -208,7 +208,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let Some(top) = kind(dist_dir)? else {
         return Ok(None);
     };
-    if top.file_type().is_symlink() {
+    if av_store::platform::is_link(&top) {
         return Err(refuse("the dist directory is a symlink".into()));
     }
     if !top.is_dir() {
@@ -220,7 +220,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
         // Windows: no O_NOFOLLOW, so a symlink at `p` is refused from its
         // metadata first; the canonical-path check below is the same.
         #[cfg(windows)]
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| av_store::platform::is_link(&m)) {
             return Err(refuse(format!("{} is a symlink", p.display())));
         }
         let mut oo = std::fs::OpenOptions::new();
@@ -270,7 +270,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let Some(ik) = kind(&index_path)? else {
         return Ok(None);
     };
-    if ik.file_type().is_symlink() {
+    if av_store::platform::is_link(&ik) {
         return Err(refuse("index.html is a symlink".into()));
     }
     if !ik.is_file() {
@@ -279,7 +279,7 @@ pub fn load_dist(dist_dir: &Path) -> std::io::Result<Option<Dist>> {
     let index = read_inside(&index_path)?;
     let assets_dir = dist_dir.join("assets");
     let ak = kind(&assets_dir)?;
-    if ak.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+    if ak.as_ref().is_some_and(av_store::platform::is_link) {
         return Err(refuse("the assets directory is a symlink".into()));
     }
     if ak.as_ref().is_some_and(|m| !m.is_dir()) {
@@ -2131,4 +2131,29 @@ mod tests {
         assert_eq!(asset_type("x.JS"), Some("text/javascript; charset=utf-8"));
         assert_eq!(asset_type("x.html"), None);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_ui_dist_refuses_a_junction() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let link = dir.path().join("junction");
+    let cmd = av_store::mlock::winacl::system_folder(av_store::mlock::winacl::SystemFolder::System)
+        .unwrap()
+        .join("cmd.exe");
+    assert!(std::process::Command::new(cmd)
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    std::fs::write(target.join("index.html"), "fixture").unwrap();
+    assert!(load_dist(&target).unwrap().is_some());
+    assert!(
+        matches!(load_dist(&link), Err(error) if error.to_string().contains("dist directory is a symlink"))
+    );
 }

@@ -10,8 +10,14 @@ fn main() {
     if argv.get(1).is_some_and(|arg| arg == "system-setup") {
         std::process::exit(av_cli::setup::run_setup_argv(&argv[2..]).code());
     }
-    if let Some(exit) = av_cli::refuse_root(&argv) {
-        std::process::exit(exit.code());
+    #[cfg(windows)]
+    let privileged_upgrade = argv.get(1).is_some_and(|arg| arg == "upgrade");
+    #[cfg(unix)]
+    let privileged_upgrade = false;
+    if !privileged_upgrade {
+        if let Some(exit) = av_cli::refuse_root(&argv) {
+            std::process::exit(exit.code());
+        }
     }
     let prepared = match av_cli::prepare(&argv) {
         Ok(prepared) => prepared,

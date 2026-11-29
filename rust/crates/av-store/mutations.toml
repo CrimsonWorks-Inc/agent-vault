@@ -1229,3 +1229,19 @@ from = '''    let rc = unsafe {
 to = '    let rc = 0;'
 test = "virtual_lock_locks_and_unlocks_a_buffer"
 target = "windows"
+
+[[mutation]]
+name = "a Windows vault directory can be a junction"
+file = "src/platform.rs"
+from = '''if !meta.is_dir() || is_link(&meta) {'''
+to = '''if !meta.is_dir() && !is_link(&meta) {'''
+test = "a_private_directory_refuses_a_junction"
+target = "windows"
+
+[[mutation]]
+name = "Windows vault creation accepts a reparse point as its device key"
+file = "src/vault.rs"
+from = '''if std::fs::symlink_metadata(&kp).is_ok_and(|m| crate::platform::is_link(&m)) {'''
+to = '''if std::fs::symlink_metadata(&kp).is_ok_and(|m| !crate::platform::is_link(&m)) {'''
+test = "vault_creation_refuses_a_reparse_point_at_the_device_key"
+target = "windows"

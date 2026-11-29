@@ -237,6 +237,18 @@ mod tests {
         assert!(load_material(&c.cert, &c.key).is_ok());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_tls_key_with_a_public_dacl_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = ensure_certificate(dir.path(), false).unwrap();
+        av_store::mlock::winacl::protect_path(&info.key, &["S-1-1-0".into()]).unwrap();
+        let error = load_material(&info.cert, &info.key).err().unwrap();
+        assert!(error
+            .to_string()
+            .contains("must be private to the daemon account"));
+    }
+
     #[cfg(unix)] // Mode bits are Unix-only; Windows uses the directory DACL.
     #[test]
     fn hardening_a_group_readable_key_is_refused() {
