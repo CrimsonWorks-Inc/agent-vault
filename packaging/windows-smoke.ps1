@@ -46,6 +46,28 @@ function Wait-Status {
     throw 'The CLI could not authenticate to the control pipe'
 }
 
+# The regular CLI requires a terminal when it needs a new confirmation
+# window. Open the existing control API window with this ephemeral fixture
+# passphrase so the subsequent credential value can still come from stdin.
+function Confirm-SmokePresence {
+    $name = $env:AV_PIPE.Substring('\\.\pipe\'.Length)
+    $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(
+        '.', $name, [System.IO.Pipes.PipeDirection]::InOut,
+        [System.IO.Pipes.PipeOptions]::None,
+        [System.Security.Principal.TokenImpersonationLevel]::Identification)
+    try {
+        $pipe.Connect(5000)
+        $body = @{passphrase = $script:passphrase} | ConvertTo-Json -Compress
+        $length = [System.Text.Encoding]::UTF8.GetByteCount($body)
+        $request = [System.Text.Encoding]::UTF8.GetBytes("POST /v1/presence/window HTTP/1.1`r`nHost: localhost`r`nContent-Type: application/json`r`nContent-Length: $length`r`nConnection: close`r`n`r`n$body")
+        $pipe.Write($request, 0, $request.Length)
+        $reader = [System.IO.StreamReader]::new($pipe)
+        try {
+            if ($reader.ReadLine() -notmatch '^HTTP/1\.1 200 ') { throw 'The fixture confirmation was refused' }
+        } finally { $reader.Dispose() }
+    } finally { $pipe.Dispose() }
+}
+
 $upstream = Start-Job -ArgumentList $fixtureValue -ScriptBlock {
     param($fixtureValue)
     $listener = [System.Net.HttpListener]::new()
@@ -66,8 +88,9 @@ $daemon = Start-Process (Join-Path $stage 'bin/agent-vault-daemon.exe') -PassThr
 try {
     $null = Wait-Status
     $null = Invoke-Vault @('passphrase','set') @($passphrase,$passphrase)
-    $null = Invoke-Vault @('--json','cred','add','smoke','--host','127.0.0.1:17414','--scheme','http','--site','header:x-smoke') @($fixtureValue,$passphrase)
-    $session = Invoke-Vault @('--json','session','create','--cred','smoke','--methods','GET','--paths','/probe') @($passphrase) | ConvertFrom-Json
+    Confirm-SmokePresence
+    $null = Invoke-Vault @('--json','cred','add','smoke','--host','127.0.0.1:17414','--scheme','http','--site','header:x-smoke') @($fixtureValue)
+    $session = Invoke-Vault @('--json','session','create','--cred','smoke','--methods','GET','--paths','/probe') | ConvertFrom-Json
     $grant = $session.data.grants[0]
     if (!$grant.placeholder) { throw 'The session did not issue a placeholder' }
     $response = Invoke-WebRequest 'http://127.0.0.1:17411/p/smoke/probe' -Headers @{'x-smoke'=$grant.placeholder}
@@ -91,8 +114,11 @@ $testUser = 'av-smoke-enrolled'
 $user = "$env:COMPUTERNAME\$testUser"
 $testPassword = [guid]::NewGuid().ToString() + 'aA0!'
 $securePassword = ConvertTo-SecureString $testPassword -AsPlainText -Force
-New-LocalUser -Name $testUser -Password $securePassword | Out-Null
-Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+$account = New-LocalUser -Name $testUser -Password $securePassword
+$members = Get-LocalGroupMember -SID 'S-1-5-32-545'
+if ($account.SID -notin $members.SID) {
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+}
 $credential = [pscredential]::new($user, $securePassword)
 $powershell = "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe"
 try {
@@ -114,6 +140,13 @@ if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administ
 $cli = "$env:ProgramFiles/agent-vault/bin/agent-vault.exe"
 $result = & $cli --json status
 if ($LASTEXITCODE -ne 0) { exit 3 }
+try {
+    $file = [System.IO.File]::Open($cli, 'Open', 'Write')
+    $file.Dispose()
+    exit 6
+} catch [System.UnauthorizedAccessException] {
+    # Expected for a binary in the privileged install tree.
+}
 try {
     $status = ConvertFrom-Json ($result -join "`n") -ErrorAction Stop
     if (!$status.ok) { exit 5 }

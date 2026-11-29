@@ -563,6 +563,12 @@ pub async fn setup(ctx: &Context, args: &SetupArgs) -> Outcome {
         );
         return Ok(0);
     }
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
+        let _ = av_store::platform::set_dir_private(&dir);
+    }
+    #[cfg(windows)]
     av_store::platform::create_dir_private(&dir).map_err(|e| err(e.to_string(), Exit::Failure))?;
     let passphrase = if boolean_flag(args.passphrase.then_some(""), "passphrase")? {
         Some(ctx.read_secret("passphrase: ")?)

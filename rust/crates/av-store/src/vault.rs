@@ -2597,6 +2597,8 @@ impl Vault {
             ));
         }
         crate::platform::create_dir_private(dir)?;
+        #[cfg(unix)]
+        crate::platform::set_dir_private(dir)?;
         // A JS vault (vault.json) in the same dir is one too: its device key
         // must never be overwritten. That vault is migrated, not recreated.
         if dir.join(VAULT_DB_FILE).exists() || dir.join(LEGACY_VAULT_FILE).exists() {
@@ -2608,7 +2610,8 @@ impl Vault {
         let device_key = crypto::random_key()?;
         {
             let kp = dir.join(DEVICE_KEY_FILE);
-            if std::fs::symlink_metadata(&kp).is_ok_and(|m| m.file_type().is_symlink()) {
+            #[cfg(windows)] // Reject reparse points before opening the device key.
+            if std::fs::symlink_metadata(&kp).is_ok_and(|m| crate::platform::is_link(&m)) {
                 return Err(Error::Invariant("the device key path is a symlink".into()));
             }
             let mut ko = std::fs::OpenOptions::new();

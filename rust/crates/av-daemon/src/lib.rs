@@ -99,17 +99,23 @@ fn run_daemon(
         eprintln!("agent-vault-daemon: could not turn off core dumps: {e}");
     }
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let Some(vault_dir) = env("AV_VAULT_DIR") else {
-        eprintln!("agent-vault-daemon: AV_VAULT_DIR must be set; this runs under launchd, systemd or the Windows service");
+    #[cfg(unix)]
+    let (Some(vault_dir), Some(run_dir)) = (env("AV_VAULT_DIR"), env("AV_RUN_DIR")) else {
+        eprintln!("agent-vault-daemon: AV_VAULT_DIR and AV_RUN_DIR must be set; this runs under launchd or systemd");
         return Exit::Usage;
     };
-    // Windows has no run dir: the control channel is a named pipe, so
-    // AV_RUN_DIR is optional there and defaults to the vault dir.
-    let run_dir = env("AV_RUN_DIR").unwrap_or_else(|| vault_dir.clone());
-    #[cfg(unix)] // Windows service identity is enforced by the SCM and control pipe.
+    #[cfg(windows)]
+    let Some(vault_dir) = env("AV_VAULT_DIR") else {
+        eprintln!("agent-vault-daemon: AV_VAULT_DIR must be set; this runs as the Windows service or in dev mode");
+        return Exit::Usage;
+    };
+    // A named pipe has no run directory.
+    #[cfg(windows)]
+    let run_dir = PathBuf::new();
+    #[cfg(unix)]
+    let run_dir = PathBuf::from(run_dir);
+    #[cfg(unix)] // The Windows service verifies its virtual account at startup.
     if peercred::effective_uid() == 0 {
-        // On Windows this means an elevated administrator token; the
-        // service runs as its virtual account, never elevated (docs/windows.md).
         eprintln!("agent-vault-daemon: refusing to run as root; the service unit must set the service user");
         return Exit::Usage;
     }
@@ -150,7 +156,7 @@ fn run_daemon(
     };
     rt.block_on(run(
         PathBuf::from(vault_dir),
-        PathBuf::from(run_dir),
+        run_dir,
         (port, browser_port),
         enrolled,
         group,

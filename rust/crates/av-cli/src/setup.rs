@@ -2304,8 +2304,11 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
         return Ok(());
     }
     let src = win_source_bin_dir(ctx)?;
-    let enrolled_sid = av_store::mlock::winacl::sid_for_account(&enrolled_name)
-        .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
+    let enrolled_sid = match value(&ctx.args, "user") {
+        Some(user) => av_store::mlock::winacl::sid_for_account(user),
+        None => av_store::mlock::winacl::current_user_sid(),
+    }
+    .map_err(|e| Die::msg(format!("cannot resolve {enrolled_name}: {e}")))?;
     // Refuse existing directories instead of trusting their owners, ACLs, or
     // reparse points. ProgramData permits ordinary users to create folders.
     if std::fs::symlink_metadata(data_root).is_ok() || std::fs::symlink_metadata(&root).is_ok() {
@@ -2326,7 +2329,20 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
                 from.display()
             )));
         }
-        std::fs::copy(from, bin_dir.join(name))?;
+        // Create a fresh file under the protected tree. Copying only its
+        // bytes ensures its ACL comes from this directory, not the ZIP.
+        let mut source = std::fs::OpenOptions::new();
+        source.read(true);
+        let mut source = av_store::platform::open_options_private(&mut source).open(from)?;
+        if av_store::platform::is_link(&source.metadata()?) {
+            return Err(Die::msg("the source binary is a reparse point"));
+        }
+        let mut target = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(bin_dir.join(name))?;
+        std::io::copy(&mut source, &mut target)?;
+        target.sync_all()?;
     }
     step(
         ctx,

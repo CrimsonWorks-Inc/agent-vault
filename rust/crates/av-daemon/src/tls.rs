@@ -104,9 +104,13 @@ pub fn ensure_certificate(dir: &Path, force: bool) -> std::io::Result<Certificat
             created: false,
         });
     }
-    av_store::platform::create_dir_private(&p.dir)?;
     #[cfg(unix)]
-    let _ = av_store::platform::set_dir_private(&p.dir);
+    {
+        std::fs::create_dir_all(&p.dir)?;
+        let _ = av_store::platform::set_dir_private(&p.dir);
+    }
+    #[cfg(windows)]
+    av_store::platform::create_dir_private(&p.dir)?;
     let fail =
         |e: rcgen::Error| std::io::Error::other(format!("could not generate a certificate: {e}"));
     let key = rcgen::KeyPair::generate().map_err(fail)?;

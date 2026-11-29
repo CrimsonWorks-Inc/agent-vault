@@ -98,10 +98,10 @@ pub fn state_dir() -> PathBuf {
                     return PathBuf::from(base).join("agent-vault");
                 }
             }
-            let home = std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .unwrap_or_default();
+            let home = std::env::var_os("HOME");
+            #[cfg(windows)]
+            let home = home.or_else(|| std::env::var_os("USERPROFILE"));
+            let home = home.map(PathBuf::from).unwrap_or_default();
             home.join(DEFAULT_STATE_DIR)
         }
     }
