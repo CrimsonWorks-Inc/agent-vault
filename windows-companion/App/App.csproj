@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>agent-vault-companion</AssemblyName>
+    <StartupHookSupport>false</StartupHookSupport>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <DefineConstants Condition="'$(CompanionPreview)' == 'true'">$(DefineConstants);COMPANION_PREVIEW</DefineConstants>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>Companion.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj" />
+    <Resource Include="Mark.png" />
+  </ItemGroup>
+</Project>
