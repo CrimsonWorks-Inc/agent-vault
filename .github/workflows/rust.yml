@@ -55,7 +55,16 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --locked ${{ runner.os == 'Windows' && '--no-fail-fast' || '' }}
+        if: runner.os != 'Windows'
+        run: cargo test --workspace --locked
+
+      - name: Test Windows workspace
+        if: runner.os == 'Windows'
+        env:
+          # Integration fixtures run daemons and SQLite writers of their own.
+          # Avoid competition between fixtures on the shared Windows runner.
+          RUST_TEST_THREADS: '1'
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Conformance (black-box, against the built binaries)
         if: runner.os != 'Windows'

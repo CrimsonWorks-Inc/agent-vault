@@ -224,7 +224,17 @@ fn unknown_flag_on_status_is_ignored_and_a_down_daemon_is_exit_3() {
     let tmp = tempfile::tempdir().unwrap();
     let out = av(tmp.path(), &["status", "--frob"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
+    #[cfg(unix)]
     assert!(text(&out.stderr).contains("agent-vault daemon"));
+    #[cfg(windows)]
+    {
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains("Get-Service agent-vault"), "{stderr}");
+        assert!(
+            stderr.contains("another process holds the control pipe"),
+            "{stderr}"
+        );
+    }
 }
 
 #[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
