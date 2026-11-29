@@ -325,6 +325,7 @@ fn elevation_names_infinite_and_unreadable_grants() {
     assert!(crate::commands::elevation_of(&bad).contains(&"approval_auto_writes"));
 }
 
+#[cfg(unix)] // The Windows installer uses the Windows system directory API.
 #[test]
 fn resolve_bin_is_absolute_and_refuses_path_fallback() {
     for cmd in ["id", "launchctl", "chmod", "sleep", "curl", "setfacl"] {
@@ -659,6 +660,7 @@ fn install_dry_run_records_and_saves_state() {
     );
 }
 
+#[cfg(unix)] // mkfifo and O_NONBLOCK describe Unix FIFO behavior.
 #[test]
 fn append_refuses_a_fifo_without_hanging() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2383,7 +2385,10 @@ fn challenge_mode_sends_nothing_that_changes_anything() {
     crate::prepare(&argv).unwrap();
     let ctx = crate::Context {
         json: true,
+        #[cfg(unix)]
         socket: std::path::PathBuf::from("/nonexistent/agent-vault/control.sock"),
+        #[cfg(windows)]
+        socket: std::path::PathBuf::from(format!(r"\\.\pipe\av-missing-{}", std::process::id())),
         color: false,
     };
     let rt = tokio::runtime::Builder::new_current_thread()

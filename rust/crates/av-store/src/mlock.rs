@@ -86,29 +86,41 @@ pub mod winacl {
 
     /// The current process user's SID in string form (`S-1-5-21-...`).
     pub fn current_user_sid() -> std::io::Result<String> {
-        // SAFETY: the token handle comes from this process and is closed
-        // before return; every buffer is sized by the API itself.
+        current_process_sid(false)
+    }
+
+    fn current_process_sid(default_owner: bool) -> std::io::Result<String> {
+        use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TokenOwner, TokenUser, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        // SAFETY: the token handle comes from this process. The aligned
+        // buffer and its embedded SID remain live through the conversion.
         unsafe {
-            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-            use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
-            use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-            let mut token: HANDLE = std::ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+            let mut token = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            let mut len: u32 = 0;
-            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+            let class = if default_owner { TokenOwner } else { TokenUser };
+            let mut len = 0;
+            GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut len);
             let mut buf = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
-            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
-            if ok == 0 {
-                CloseHandle(token);
-                return Err(std::io::Error::last_os_error());
+            let ok = GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut len);
+            let error = (ok == 0).then(std::io::Error::last_os_error);
+            CloseHandle(token);
+            if let Some(error) = error {
+                return Err(error);
             }
-            let user = &*(buf.as_ptr().cast::<TOKEN_USER>());
-            let mut wide: *mut u16 = std::ptr::null_mut();
-            if ConvertSidToStringSidW(user.User.Sid, &mut wide) == 0 {
-                CloseHandle(token);
+            let sid = if default_owner {
+                (*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner
+            } else {
+                (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid
+            };
+            let mut wide = std::ptr::null_mut();
+            if ConvertSidToStringSidW(sid, &mut wide) == 0 {
                 return Err(std::io::Error::last_os_error());
             }
             let mut n = 0usize;
@@ -116,8 +128,7 @@ pub mod winacl {
                 n += 1;
             }
             let sid = String::from_utf16_lossy(std::slice::from_raw_parts(wide, n));
-            windows_sys::Win32::Foundation::LocalFree(wide.cast());
-            CloseHandle(token);
+            LocalFree(wide.cast());
             Ok(sid)
         }
     }
@@ -229,6 +240,48 @@ pub mod winacl {
         }
     }
 
+    /// System directory configured by Windows, without using caller environment variables.
+    pub fn system_folder(folder: SystemFolder) -> std::io::Result<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_System, SHGetKnownFolderPath,
+        };
+
+        let id = match folder {
+            SystemFolder::ProgramFiles => FOLDERID_ProgramFiles,
+            SystemFolder::ProgramData => FOLDERID_ProgramData,
+            SystemFolder::System => FOLDERID_System,
+        };
+        // SAFETY: Windows allocates the NUL-terminated path and it is released
+        // by CoTaskMemFree after copying it into an owned path.
+        unsafe {
+            let mut path = std::ptr::null_mut();
+            let hr = SHGetKnownFolderPath(&id, 0, std::ptr::null_mut(), &mut path);
+            if hr < 0 {
+                CoTaskMemFree(path.cast());
+                return Err(std::io::Error::from_raw_os_error(hr));
+            }
+            let mut len = 0;
+            while *path.add(len) != 0 {
+                len += 1;
+            }
+            let name = std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, len));
+            CoTaskMemFree(path.cast());
+            Ok(name.into())
+        }
+    }
+
+    /// Windows machine-wide paths used for privileged installation.
+    pub enum SystemFolder {
+        /// The trusted install location.
+        ProgramFiles,
+        /// The machine-wide data location.
+        ProgramData,
+        /// The Windows system binaries directory.
+        System,
+    }
+
     /// A local pipe is live if Windows knows its name, including when busy.
     pub fn control_pipe_exists(name: &std::ffi::OsStr) -> bool {
         use std::os::windows::ffi::OsStrExt;
@@ -308,9 +361,11 @@ pub mod winacl {
                 while *wide.add(len) != 0 {
                     len += 1;
                 }
-                let matches = current
-                    .encode_utf16()
-                    .eq(std::slice::from_raw_parts(wide, len).iter().copied());
+                let owner = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
+                // Windows can appoint the token's default owner group
+                // when an elevated user creates a file.
+                let matches = owner == current
+                    || current_process_sid(true).is_ok_and(|default| default == owner);
                 LocalFree(wide.cast());
                 matches
             } else {
@@ -323,16 +378,71 @@ pub mod winacl {
 
     /// Create a directory with an explicit DACL before exposing it to other users.
     pub fn create_secured_dir(path: &Path, sddl: &str) -> std::io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+        with_security_attributes(path, sddl, |name, attrs| {
+            // SAFETY: the path and descriptor are valid throughout the call.
+            if unsafe { CreateDirectoryW(name, attrs) } == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// Create a private regular file exclusively, with no inherited access window.
+    pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        let me = current_user_sid()?;
+        let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;{me})");
+        with_security_attributes(path, &sddl, |name, attrs| {
+            // SAFETY: the descriptor and path stay valid, and the successful
+            // CreateFileW call transfers one owned handle to std::fs::File.
+            unsafe {
+                let handle = CreateFileW(
+                    name,
+                    GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    attrs,
+                    CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    std::ptr::null_mut(),
+                );
+                if handle == INVALID_HANDLE_VALUE {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(std::fs::File::from_raw_handle(handle))
+                }
+            }
+        })
+    }
+
+    fn with_security_attributes<T>(
+        path: &Path,
+        sddl: &str,
+        operation: impl FnOnce(
+            windows_sys::core::PCWSTR,
+            &windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
+        ) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
         use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-        use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 
-        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        name.push(0);
         let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
-        // SAFETY: both strings are NUL-terminated and the security descriptor
-        // lives through the call that creates the directory.
+        // SAFETY: the SDDL is NUL-terminated and Windows owns the allocated
+        // descriptor until we free it with LocalFree.
         unsafe {
             let mut descriptor = std::ptr::null_mut();
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -349,11 +459,7 @@ pub mod winacl {
                 lpSecurityDescriptor: descriptor,
                 bInheritHandle: 0,
             };
-            let result = if CreateDirectoryW(name.as_ptr(), &attrs) == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            };
+            let result = operation(name.as_ptr(), &attrs);
             LocalFree(descriptor);
             result
         }

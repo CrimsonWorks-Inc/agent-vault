@@ -1124,11 +1124,7 @@ pub(crate) fn write_file_0600_atomic(path: &Path, bytes: &[u8], durable: bool) -
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
-    let mut ao = std::fs::OpenOptions::new();
-    ao.write(true).create_new(true);
-    let mut f = crate::platform::open_options_private(&mut ao).open(&tmp)?;
-    #[cfg(windows)]
-    crate::platform::set_file_private(&tmp)?;
+    let mut f = crate::platform::create_private_file(&tmp)?;
     f.write_all(bytes)?;
     if durable {
         f.sync_all()?;

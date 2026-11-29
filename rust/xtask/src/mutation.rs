@@ -9,6 +9,7 @@
 //! from = "secure_delete = ON"              # must appear exactly once
 //! to   = "secure_delete = OFF"
 //! test = "pragmas"                         # optional `cargo test` name filter
+//! target = "windows"                       # optional platform family
 //! ```
 //!
 //! For every entry the swap is made in a temporary copy of `rust/` (plus the
@@ -241,6 +242,12 @@ fn load_all(root: &Path) -> Result<Vec<Mutation>, String> {
                 test: entry.fields.get("test").cloned(),
                 target: entry.fields.get("target").cloned(),
             };
+            if m.target
+                .as_deref()
+                .is_some_and(|target| !matches!(target, "unix" | "windows"))
+            {
+                return Err(format!("{at}: `target` must be unix or windows"));
+            }
             if m.from.is_empty() || m.from == m.to {
                 return Err(format!(
                     "{at}: `from` must be non-empty and differ from `to`"

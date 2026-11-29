@@ -1,5 +1,3 @@
-#![cfg(unix)] // Exercises Unix installer, socket and executable contracts.
-
 //! Behavior the JS CLI tests lock down, driven through the Rust binaries.
 //! Nothing here touches `/var/db/agent-vault` or a real vault: every path is
 //! a temp directory, and `AGENT_VAULT_DIR` is always set to one.
@@ -7,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use assert_cmd::cargo::cargo_bin;
@@ -33,13 +32,21 @@ fn js_src() -> PathBuf {
 
 /// Run `agent-vault` with a private vault dir and no color.
 fn av(dir: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(bin("agent-vault"))
-        .args(args)
-        .env("AGENT_VAULT_DIR", dir)
-        .env("NO_COLOR", "1")
-        .env_remove("AGENT_VAULT_ALLOW_ROOT")
-        .output()
-        .expect("agent-vault")
+    let mut cmd = av_command(dir);
+    cmd.args(args).output().expect("agent-vault")
+}
+
+fn av_command(dir: &Path) -> Command {
+    let mut cmd = Command::new(bin("agent-vault"));
+    cmd.env("AGENT_VAULT_DIR", dir).env("NO_COLOR", "1");
+    #[cfg(unix)]
+    cmd.env_remove("AGENT_VAULT_ALLOW_ROOT");
+    #[cfg(windows)] // GitHub Windows test runner uses an elevated token.
+    cmd.env("AGENT_VAULT_ALLOW_ROOT", "1").env(
+        "AV_PIPE",
+        av_daemon::peercred::pipe_for_path(&dir.join("control.sock")),
+    );
+    cmd
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -220,6 +227,7 @@ fn unknown_flag_on_status_is_ignored_and_a_down_daemon_is_exit_3() {
     assert!(text(&out.stderr).contains("agent-vault daemon"));
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn setup_dev_creates_a_mode_0700_vault_and_says_what_it_does_not_protect() {
     let tmp = tempfile::tempdir().unwrap();
@@ -239,6 +247,7 @@ fn setup_dev_creates_a_mode_0700_vault_and_says_what_it_does_not_protect() {
     );
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn setup_plan_names_one_program_and_does_not_sudo() {
     let tmp = tempfile::tempdir().unwrap();
@@ -261,6 +270,7 @@ fn setup_plan_names_one_program_and_does_not_sudo() {
     assert!(!line.contains("node"), "{line}");
 }
 
+#[cfg(unix)]
 fn release_checkout(root: &Path) -> PathBuf {
     let checkout = root.join("checkout");
     fs::create_dir_all(checkout.join("rust/crates/av-cli")).unwrap();
@@ -274,6 +284,7 @@ fn release_checkout(root: &Path) -> PathBuf {
     checkout
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn installer_dry_run_names_the_boundary_without_root() {
     let tmp = tempfile::tempdir().unwrap();
@@ -306,6 +317,7 @@ fn installer_dry_run_names_the_boundary_without_root() {
     assert!(!check.contains("sudo"), "{check}");
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn installer_refuses_a_symlinked_release_binary_and_plans_a_clean_one() {
     // The install copies only the release binaries; a daemon that is a link
@@ -442,6 +454,7 @@ fn migrate_moves_a_js_vault_refuses_tampering_and_dry_run_writes_nothing() {
     assert_eq!(again_json["data"]["already_migrated"], true);
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn migrate_refuses_a_tampered_audit_and_a_live_socket() {
     let (_keep, dir, _) = js_vault("none");
@@ -483,11 +496,9 @@ fn migrate_refuses_a_tampered_audit_and_a_live_socket() {
 #[test]
 fn migrate_prompts_the_passphrase_and_never_takes_it_as_a_flag() {
     let (_keep, dir, _) = js_vault("passphrase");
-    let mut child = Command::new(bin("agent-vault"))
+    let mut child = av_command(&dir)
         .args(["migrate", "--from"])
         .arg(&dir)
-        .env("AGENT_VAULT_DIR", &dir)
-        .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -517,6 +528,7 @@ fn migrate_prompts_the_passphrase_and_never_takes_it_as_a_flag() {
     assert!(dir.join("vault.json").is_file());
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn status_against_a_js_daemon_in_a_temp_dir() {
     let tmp = tempfile::tempdir().unwrap();
@@ -576,6 +588,7 @@ fn listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+#[cfg(unix)] // Exercises the Unix installer, socket or mode bits.
 #[test]
 fn installer_plans_an_install_from_a_release_directory_and_refuses_a_linked_daemon() {
     let tmp = tempfile::tempdir().unwrap();

@@ -249,11 +249,7 @@ fn write_state(state: &Map<String, Value>, path: &Path) -> Result<()> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| STATE_FILE.to_string());
     let tmp = dir.join(format!(".{name}.av-{}", crate::crypto::hex(&suffix)));
-    let mut fopts = std::fs::OpenOptions::new();
-    fopts.write(true).create_new(true);
-    let mut f = crate::platform::open_options_private(&mut fopts).open(&tmp)?;
-    #[cfg(windows)]
-    crate::platform::set_file_private(&tmp)?;
+    let mut f = crate::platform::create_private_file(&tmp)?;
     let done = (|| -> std::io::Result<()> {
         if std::fs::symlink_metadata(path).is_ok() && !crate::platform::handle_owns(&f, path) {
             return Err(std::io::Error::other(format!(

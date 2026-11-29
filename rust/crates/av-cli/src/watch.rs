@@ -143,9 +143,8 @@ async fn http_get_stream(path: &PathBuf) -> std::io::Result<ControlStream> {
     let mut stream = UnixStream::connect(path).await?;
     #[cfg(windows)]
     let mut stream = {
-        let _ = path;
         av_daemon::peercred::connect_pipe_async(
-            &crate::pipe_name(),
+            &path.to_string_lossy(),
             &crate::http_client::expected_server_sid()?,
         )?
     };

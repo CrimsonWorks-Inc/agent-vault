@@ -347,16 +347,8 @@ fn safe_env() -> HashMap<String, String> {
 }
 
 /// Allow-list of privileged helpers. A name that is not here is never run.
+#[cfg(unix)] // Unix tools use a fixed allow-list of paths.
 fn bin_candidates(cmd: &str) -> Option<&'static [&'static str]> {
-    #[cfg(windows)]
-    {
-        Some(match cmd {
-            "sc" => &[r"C:\Windows\System32\sc.exe"],
-            "reg" => &[r"C:\Windows\System32\reg.exe"],
-            _ => return None,
-        })
-    }
-    #[cfg(unix)]
     Some(match cmd {
         "id" => &["/usr/bin/id"],
         "dscl" => &["/usr/bin/dscl"],
@@ -376,6 +368,7 @@ fn bin_candidates(cmd: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Resolve a helper to an absolute allow-listed path. Never a PATH lookup.
+#[cfg(unix)]
 pub(crate) fn resolve_bin(cmd: &str) -> Result<PathBuf, String> {
     let Some(candidates) = bin_candidates(cmd) else {
         return Err(format!(
@@ -2198,25 +2191,41 @@ fn win_require_elevated(ctx: &Ctx) -> Result<(), Die> {
 }
 
 #[cfg(windows)]
-fn win_sc(ctx: &Ctx, args: &[&str]) -> Result<String, Die> {
-    if ctx.dry {
-        say(&format!("       sc {}", args.join(" ")));
-        return Ok(String::new());
+fn win_tool(name: &str) -> Result<PathBuf, Die> {
+    use av_store::mlock::winacl::{system_folder, SystemFolder};
+    Ok(system_folder(SystemFolder::System)?.join(name))
+}
+
+#[cfg(windows)]
+fn win_service_error(error: windows_service::Error) -> Die {
+    match error {
+        windows_service::Error::Winapi(error) => Die::from(error),
+        error => Die::msg(error.to_string()),
     }
-    let bin = resolve_bin("sc").map_err(Die::msg)?;
-    let out = Command::new(bin)
-        .args(args)
-        .output()
-        .map_err(|e| Die::msg(format!("sc {} failed: {e}", args.join(" "))))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
-        Ok(text)
-    } else {
-        Err(Die::msg(format!(
-            "sc {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )))
+}
+
+#[cfg(windows)]
+fn win_wait_for(
+    service: &windows_service::service::Service,
+    desired: windows_service::service::ServiceState,
+) -> Result<(), Die> {
+    use windows_service::service::ServiceState;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let status = service.query_status().map_err(win_service_error)?;
+        if status.current_state == desired {
+            return Ok(());
+        }
+        if status.current_state == ServiceState::Stopped {
+            return Err(Die::msg(format!(
+                "agent-vault stopped with {:?}",
+                status.exit_code
+            )));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Die::msg(format!("agent-vault did not reach {desired:?}")));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -2246,11 +2255,20 @@ fn win_source_bin_dir(ctx: &Ctx) -> Result<PathBuf, Die> {
 }
 
 #[cfg(windows)]
+fn win_locations() -> Result<(PathBuf, PathBuf), Die> {
+    use av_store::mlock::winacl::{system_folder, SystemFolder};
+    let root = system_folder(SystemFolder::ProgramFiles)?.join("agent-vault");
+    let vault = system_folder(SystemFolder::ProgramData)?
+        .join("agent-vault")
+        .join("vault");
+    Ok((root, vault))
+}
+
+#[cfg(windows)]
 fn win_install(ctx: &Ctx) -> Result<(), Die> {
     win_require_elevated(ctx)?;
-    let root = root_dir();
+    let (root, vault) = win_locations()?;
     let bin_dir = root.join("bin");
-    let vault = vault_dir();
     let enrolled_name = value(&ctx.args, "user")
         .map(str::to_string)
         .or_else(|| std::env::var("USERNAME").ok())
@@ -2279,7 +2297,10 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
             vault.display()
         ));
         say(&format!("would configure the service registry with vault path, port {port}, and the SID for {enrolled_name}"));
-        say(&format!("would write {}", state_path().display()));
+        say(&format!(
+            "would write {}",
+            root.join("state.json").display()
+        ));
         return Ok(());
     }
     let src = win_source_bin_dir(ctx)?;
@@ -2312,21 +2333,30 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
         &format!("installed the binaries in {}", bin_dir.display()),
     );
 
-    win_sc(
-        ctx,
-        &[
-            "create",
-            "agent-vault",
-            "binPath=",
-            &binpath,
-            "start=",
-            "auto",
-            "obj=",
-            r"NT SERVICE\agent-vault",
-            "DisplayName=",
-            "agent-vault",
-        ],
-    )?;
+    use windows_service::service::{
+        ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceType,
+    };
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let manager =
+        ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CREATE_SERVICE)
+            .map_err(win_service_error)?;
+    let service = manager
+        .create_service(
+            &ServiceInfo {
+                name: "agent-vault".into(),
+                display_name: "agent-vault".into(),
+                service_type: ServiceType::OWN_PROCESS,
+                start_type: ServiceStartType::AutoStart,
+                error_control: ServiceErrorControl::Normal,
+                executable_path: daemon_exe,
+                launch_arguments: vec!["--service".into()],
+                dependencies: Vec::new(),
+                account_name: Some(r"NT SERVICE\agent-vault".into()),
+                account_password: None,
+            },
+            ServiceAccess::START | ServiceAccess::QUERY_STATUS,
+        )
+        .map_err(win_service_error)?;
     let service_sid = service_sid("agent-vault")
         .map_err(|e| Die::msg(format!("cannot resolve the service account: {e}")))?;
     create_secured_dir(
@@ -2346,7 +2376,7 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
     );
     // The service's environment lives with its SCM key, as a launchd plist
     // or a systemd unit carries it on Unix.
-    let reg_bin = resolve_bin("reg").map_err(Die::msg)?;
+    let reg_bin = win_tool("reg.exe")?;
     let env_value = format!(
         "AV_VAULT_DIR={}\\0AV_ENROLLED_SID={}\\0AV_PORT={}",
         vault.display(),
@@ -2375,9 +2405,10 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
         "enrolled_user": enrolled_name,
         "enrolled_sid": enrolled_sid,
     });
-    std::fs::write(state_path(), state.to_string())?;
+    std::fs::write(root.join("state.json"), state.to_string())?;
     step(ctx, &format!("enrolled {enrolled_name}"));
-    win_sc(ctx, &["start", "agent-vault"])?;
+    service.start::<&str>(&[]).map_err(win_service_error)?;
+    win_wait_for(&service, windows_service::service::ServiceState::Running)?;
     step(ctx, "started the service");
     Ok(())
 }
@@ -2385,29 +2416,52 @@ fn win_install(ctx: &Ctx) -> Result<(), Die> {
 #[cfg(windows)]
 fn win_uninstall(ctx: &Ctx) -> Result<(), Die> {
     win_require_elevated(ctx)?;
+    let (root, vault) = win_locations()?;
     let purge = flag(&ctx.args, "purge");
     if ctx.dry {
         say("would stop and delete the service agent-vault");
-        say(&format!("would remove {}", root_dir().display()));
+        say(&format!("would remove {}", root.display()));
         if purge {
-            say(&format!(
-                "would delete the vault at {}",
-                vault_dir().display()
-            ));
+            say(&format!("would delete the vault at {}", vault.display()));
         }
         return Ok(());
     }
-    let _ = win_sc(ctx, &["stop", "agent-vault"]);
-    let _ = win_sc(ctx, &["delete", "agent-vault"]);
+    use windows_service::service::{ServiceAccess, ServiceState};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    use windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST;
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(win_service_error)?;
+    match manager.open_service(
+        "agent-vault",
+        ServiceAccess::STOP | ServiceAccess::QUERY_STATUS | ServiceAccess::DELETE,
+    ) {
+        Ok(service) => {
+            let status = service.query_status().map_err(win_service_error)?;
+            if status.current_state != ServiceState::Stopped {
+                if status.current_state != ServiceState::StopPending {
+                    service.stop().map_err(win_service_error)?;
+                }
+                win_wait_for(&service, ServiceState::Stopped)?;
+            }
+            service.delete().map_err(win_service_error)?;
+        }
+        Err(windows_service::Error::Winapi(error))
+            if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => {}
+        Err(error) => return Err(win_service_error(error)),
+    }
     step(ctx, "removed the service agent-vault");
-    let vault = vault_dir();
     if purge {
-        if vault.exists() {
-            std::fs::remove_dir_all(&vault)?;
+        match std::fs::symlink_metadata(&vault) {
+            Ok(meta) if av_store::platform::is_link(&meta) => {
+                return Err(Die::msg("the vault directory is a reparse point"));
+            }
+            Ok(_) => std::fs::remove_dir_all(&vault)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Die::from(error)),
         }
         step(ctx, "deleted the vault and every credential in it");
     }
-    let root = root_dir();
     if root.exists() {
         std::fs::remove_dir_all(&root)?;
     }
@@ -2428,26 +2482,16 @@ fn win_status(_ctx: &Ctx) -> Result<(), Die> {
         },
         state_path().display()
     ));
-    match win_sc(
-        &Ctx {
-            args: Vec::new(),
-            dry: false,
-            verb: "status".into(),
-        },
-        &["query", "agent-vault"],
-    ) {
-        Ok(out) => say(&format!(
-            "  {}  service agent-vault {}",
-            paint("32", "ok  "),
-            if out.contains("RUNNING") {
-                "is running"
-            } else {
-                "is not running"
-            }
-        )),
-        Err(_) => say(&format!(
-            "  {}  service agent-vault is not registered",
-            paint("33", "warn")
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let status = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service("agent-vault", ServiceAccess::QUERY_STATUS))
+        .and_then(|service| service.query_status());
+    match status {
+        Ok(status) => say(&format!("  service agent-vault {:?}", status.current_state)),
+        Err(error) => say(&format!(
+            "  service agent-vault: {}",
+            win_service_error(error).message
         )),
     }
     let vault = vault_dir();

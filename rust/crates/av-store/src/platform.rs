@@ -88,10 +88,21 @@ pub fn open_options_private(opts: &mut std::fs::OpenOptions) -> &mut std::fs::Op
     }
 }
 
+/// Create a private file exclusively, without following a final link.
+pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        open_options_private(&mut options).open(path)
+    }
+    #[cfg(windows)]
+    {
+        crate::mlock::winacl::create_private_file(path)
+    }
+}
+
 /// Whether the file at `path` is owned by the user of the open handle `f`.
-/// On Windows the owner-only DACL is the ownership guarantee, and a regular
-/// file in a private directory is the owner's, so this reports true for a
-/// regular file (the DACL check happens at directory level).
 #[cfg(unix)]
 pub fn handle_owns(f: &std::fs::File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -116,21 +127,5 @@ pub fn is_link(meta: &std::fs::Metadata) -> bool {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
         meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-}
-
-/// The mode bits of a file on Unix; on Windows there are no mode bits, so
-/// this returns 0600 when the path exists (tests gate mode assertions with
-/// `#[cfg(unix)]` where the bits themselves are the behaviour).
-pub fn mode_of(path: &Path) -> std::io::Result<u32> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        Ok(std::fs::metadata(path)?.permissions().mode())
-    }
-    #[cfg(windows)]
-    {
-        let _ = std::fs::metadata(path)?;
-        Ok(0o600)
     }
 }

@@ -129,18 +129,19 @@ pub fn write_file_exclusive(
         if std::fs::symlink_metadata(path).is_ok_and(|m| av_store::platform::is_link(&m)) {
             return Err(FileError::Symlink(shown.clone()));
         }
-        let mut oo = OpenOptions::new();
-        oo.write(true).create_new(true);
         #[cfg(unix)]
-        {
+        let result = {
             use std::os::unix::fs::OpenOptionsExt;
-            oo.mode(mode).custom_flags(libc::O_NOFOLLOW);
-        }
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+        };
         #[cfg(windows)]
-        av_store::platform::open_options_private(&mut oo);
-        // open_options_private sets 0600 on Unix; the caller's mode is the
-        // same for every env file, and Windows applies a DACL instead.
-        let mut file = oo.open(path).map_err(|e| {
+        let result = av_store::platform::create_private_file(path);
+        let mut file = result.map_err(|e| {
             #[cfg(unix)]
             {
                 if os_eq(&e, libc::EEXIST) {
@@ -155,8 +156,6 @@ pub fn write_file_exclusive(
             }
             FileError::Io(e)
         })?;
-        #[cfg(windows)]
-        av_store::platform::set_file_private(path)?;
         write_all_mode(&mut file, text, mode)?;
         return Ok(false);
     }
@@ -195,19 +194,19 @@ pub fn write_file_exclusive(
         .unwrap_or(0)
         ^ u64::from(std::process::id()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let tmp = dir.join(format!(".{base}.av-{nonce:08x}"));
-    let mut too = OpenOptions::new();
-    too.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    let mut file = {
         use std::os::unix::fs::OpenOptionsExt;
-        too.mode(mode).custom_flags(libc::O_NOFOLLOW);
-    }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?
+    };
     #[cfg(windows)]
-    av_store::platform::open_options_private(&mut too);
-    let mut file = too.open(&tmp)?;
+    let mut file = av_store::platform::create_private_file(&tmp)?;
     let written = (|| -> Result<(u64, u64), FileError> {
-        #[cfg(windows)]
-        av_store::platform::set_file_private(&tmp)?;
         write_all_mode(&mut file, text, mode)?;
         #[cfg(unix)]
         return Ok(dev_ino(&file.metadata()?));

@@ -133,8 +133,9 @@ pub fn system_installed() -> bool {
 pub fn system_root() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Some(pf) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
-            return PathBuf::from(pf).join("agent-vault");
+        use av_store::mlock::winacl::{system_folder, SystemFolder};
+        if let Ok(pf) = system_folder(SystemFolder::ProgramFiles) {
+            return pf.join("agent-vault");
         }
     }
     PathBuf::from(SYSTEM_ROOT)
@@ -144,8 +145,9 @@ pub fn system_root() -> PathBuf {
 pub fn system_vault() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Some(pd) = std::env::var_os("ProgramData").filter(|v| !v.is_empty()) {
-            return PathBuf::from(pd).join("agent-vault").join("vault");
+        use av_store::mlock::winacl::{system_folder, SystemFolder};
+        if let Ok(pd) = system_folder(SystemFolder::ProgramData) {
+            return pd.join("agent-vault").join("vault");
         }
     }
     PathBuf::from(SYSTEM_VAULT)
@@ -562,14 +564,24 @@ impl Context {
                 skew: false,
             })?;
         #[cfg(windows)]
-        let response = http_client::request_pipe(&pipe_name(), method, path, bytes.as_deref(), &[])
-            .map_err(|e| CliError {
-                message: e.to_string(),
-                exit: Exit::DaemonUnreachable,
-                next: Some("agent-vault daemon".into()),
-                problem: None,
-                skew: false,
-            })?;
+        let response = http_client::request_pipe(
+            &self.socket.to_string_lossy(),
+            method,
+            path,
+            bytes.as_deref(),
+            &[],
+        )
+        .map_err(|e| CliError {
+            message: if e.kind() == std::io::ErrorKind::NotFound {
+                "the daemon is not running".into()
+            } else {
+                e.to_string()
+            },
+            exit: Exit::DaemonUnreachable,
+            next: Some("agent-vault daemon".into()),
+            problem: None,
+            skew: false,
+        })?;
         let text = response.text();
         let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
         if response.status == 404

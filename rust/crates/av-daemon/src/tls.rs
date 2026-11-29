@@ -155,11 +155,7 @@ pub fn ensure_certificate(dir: &Path, force: bool) -> std::io::Result<Certificat
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let _ = std::fs::remove_file(path);
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    let mut f = av_store::platform::open_options_private(&mut o).open(path)?;
-    #[cfg(windows)]
-    av_store::platform::set_file_private(path)?;
+    let mut f = av_store::platform::create_private_file(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
