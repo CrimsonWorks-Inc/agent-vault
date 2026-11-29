@@ -78,8 +78,9 @@ mod win_service {
             wait_hint: Duration::from_secs(30),
             ..running
         });
+        let ready = running.clone();
         let exit = av_daemon::run_as_service(stopped, move || {
-            let _ = status_handle.set_service_status(running);
+            let _ = status_handle.set_service_status(ready);
         });
         let stopped = ServiceStatus {
             current_state: ServiceState::Stopped,

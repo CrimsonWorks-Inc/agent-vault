@@ -1,3 +1,5 @@
+#![cfg(unix)] // RLIMIT_CORE is a Unix process limit.
+
 //! The daemon leaves no core file: startup sets RLIMIT_CORE to 0/0 before
 //! it reads its environment, so a daemon started by hand is covered as well
 //! as one under the service units (which set LimitCORE=0 themselves).

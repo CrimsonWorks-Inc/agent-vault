@@ -223,13 +223,16 @@ test = "a_batch_value_that_is_not_a_placeholder_is_refused"
 [[mutation]]
 name = "an appended file keeps whatever mode it had"
 file = "src/files.rs"
-from = '''        let mut perms = file.metadata()?.permissions();
+from = '''    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = file.metadata()?.permissions();
         perms.set_mode(0o600);
         file.set_permissions(perms)?;
     }
     #[cfg(windows)]
     {
-        let _ = av_store::platform::set_file_private(path);
+        av_store::platform::set_file_private(path)?;
     }
     let text = if line.ends_with'''
 to = '''    let text = if line.ends_with'''
