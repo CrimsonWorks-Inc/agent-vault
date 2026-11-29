@@ -254,14 +254,20 @@ pub(crate) fn unreachable_hint(installed: bool) -> &'static str {
 fn windows_control_contract_ignores_environment_when_selecting_the_service_owner() {
     // Use process-local overrides without changing the parent test environment.
     if std::env::var_os("AV_TEST_CONTROL_ENV").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "http_client::windows_control_contract_ignores_environment_when_selecting_the_service_owner"])
             .env("AV_TEST_CONTROL_ENV", "1")
             .env("AGENT_VAULT_DIR", "untrusted-vault")
             .env("AV_PIPE", r"\\.\pipe\untrusted-pipe")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "the child did not pass exactly one test ({})\n{stdout}\n{stderr}",
+            output.status
+        );
         return;
     }
     assert!(crate::vault_overridden());

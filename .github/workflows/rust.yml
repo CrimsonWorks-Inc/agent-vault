@@ -110,7 +110,13 @@ jobs:
         shell: pwsh
         env:
           AV_REQUIRE_LOOPBACK_SMB: '1'
-        run: '& $env:AV_SMOKE_PROBE --exact peercred::windows_tests::remote_open_is_refused_when_loopback_smb_is_available --nocapture'
+        run: |
+          $output = & $env:AV_SMOKE_PROBE --exact peercred::windows_tests::remote_open_is_refused_when_loopback_smb_is_available --nocapture
+          $code = $LASTEXITCODE
+          $output | Write-Host
+          if ($code -ne 0 -or ($output -join "`n") -notmatch 'test result: ok\. 1 passed;') {
+            throw "The SMB probe did not pass exactly one test ($code)"
+          }
 
       - name: Build and test the Windows archive
         working-directory: .

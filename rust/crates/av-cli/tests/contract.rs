@@ -221,6 +221,23 @@ fn markdown_takes_no_value() {
 
 #[test]
 fn unknown_flag_on_status_is_ignored_and_a_down_daemon_is_exit_3() {
+    #[cfg(windows)]
+    {
+        use av_store::mlock::winacl::{system_folder, SystemFolder};
+        let state = system_folder(SystemFolder::ProgramFiles)
+            .unwrap()
+            .join("agent-vault/state.json");
+        match fs::symlink_metadata(state) {
+            Ok(_) => {
+                eprintln!(
+                    "Skipping the dev-mode contract because a Windows system install exists."
+                );
+                return;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("could not check for a Windows system install: {error}"),
+        }
+    }
     let tmp = tempfile::tempdir().unwrap();
     let out = av(tmp.path(), &["status", "--frob"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
