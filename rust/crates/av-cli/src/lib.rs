@@ -22,52 +22,21 @@ pub mod files;
 pub(crate) mod http_client;
 #[cfg(unix)]
 pub mod mac_apps;
-/// The macOS companion and browser apps are not on Windows yet: the
-/// commands exist so scripts fail with a plain answer, not a missing
-/// command (docs/windows.md).
+/// Windows install of the companion and ioLite Browser. Same commands as
+/// macOS; Linux keeps the refusal in the unix [`mac_apps`].
 #[cfg(windows)]
-pub mod mac_apps {
-    use crate::{Context, Outcome};
-    use av_core::errors::Exit;
-
-    /// One of the macOS apps (shape kept so call sites do not change).
-    #[derive(Debug)]
-    pub struct Product {
-        /// What messages call it.
-        pub what: &'static str,
-    }
-
-    /// The companion app.
-    pub const COMPANION: Product = Product { what: "companion" };
-    /// ioLite Browser.
-    pub const BROWSER: Product = Product { what: "browser" };
-
-    fn not_on_windows(p: &Product) -> Outcome {
-        Err(crate::CliError {
-            message: format!("the {} app is not on Windows yet", p.what),
-            exit: Exit::Usage,
-            next: None,
-            problem: None,
-            skew: false,
-        })
-    }
-
-    /// Not on Windows yet.
-    pub fn install(_ctx: &Context, p: &Product, _upgrade: bool, _no_open: bool) -> Outcome {
-        let _ = _ctx;
-        not_on_windows(p)
-    }
-
-    /// Not on Windows yet.
-    pub fn open(_ctx: &Context, p: &Product) -> Outcome {
-        not_on_windows(p)
-    }
-}
+#[path = "windows_apps.rs"]
+pub mod mac_apps;
 pub mod mcp_install;
 pub mod policy_input;
 pub mod prompt;
 pub mod setup;
 pub mod watch;
+/// The archive checks compile into non-Windows test runs so they are
+/// exercised here. The Windows build uses the module above.
+#[cfg(all(test, not(windows)))]
+#[path = "windows_apps.rs"]
+mod windows_apps;
 pub mod wizards;
 
 use std::io::{BufRead, BufReader, Write};
