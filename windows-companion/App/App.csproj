@@ -6,6 +6,9 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>agent-vault-companion</AssemblyName>
+    <Version Condition="'$(Version)' == ''">0.9.0</Version>
+    <FileVersion>$(Version)</FileVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <StartupHookSupport>false</StartupHookSupport>
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
     <DefineConstants Condition="'$(CompanionPreview)' == 'true'">$(DefineConstants);COMPANION_PREVIEW</DefineConstants>

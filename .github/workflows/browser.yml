@@ -1,13 +1,13 @@
 # ioLite Browser: built from CrimsonWorks-Inc/iolite_browser, with ioLite
 # Guardian from CrimsonWorks-Inc/iolite_chrome_extension (both private), at
-# the commits packaging/browser/sources.json pins, into the .dmg a release
-# carries as iolite-browser-<version>.dmg. `agent-vault browser install`
+# the commits packaging/browser/sources.json pins, into the macOS .dmg and
+# Windows x64 .zip a release carries. `agent-vault browser install`
 # installs it, checked; the Homebrew cask points at it.
 #
 # The release workflow calls this. A pull request that changes it or the pins
 # runs it too, to show the build still works, and so can anyone, on any branch,
 # with "Run workflow" (`gh workflow run browser.yml --ref <branch>`). Those are
-# dry builds: the .dmg is kept a few days as a workflow artifact, with no build
+# dry builds: the archives are kept a few days as workflow artifacts, with no build
 # provenance.
 #
 # Needs IOLITE_REPOS_TOKEN, a token that can read both repositories (for
@@ -150,5 +150,151 @@ jobs:
         with:
           name: ${{ steps.pins.outputs.dmg }}
           path: dist/${{ steps.pins.outputs.dmg }}
+          if-no-files-found: error
+          retention-days: ${{ env.RELEASE == 'true' && 90 || 3 }}
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      HAS_TOKEN: ${{ secrets.IOLITE_REPOS_TOKEN != '' }}
+      # A release's build (the release workflow passes its tag) gets
+      # provenance; a pull request's or a "Run workflow" is only a check.
+      RELEASE: ${{ inputs.ref != '' }}
+    steps:
+      - name: No token
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::IOLITE_REPOS_TOKEN is not set, so ioLite Browser is not built."
+
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          path: agent-vault
+
+      - name: Version and pinned sources
+        if: env.HAS_TOKEN == 'true'
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^version' agent-vault/rust/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "zip=iolite-browser-$version-windows-x64.zip" >> "$GITHUB_OUTPUT"
+          sources=agent-vault/packaging/browser/sources.json
+          for part in browser guardian; do
+            repo="$(jq -r ".$part.repo" "$sources")"
+            ref="$(jq -r ".$part.ref" "$sources")"
+            # A full commit, so a release builds exactly what was reviewed.
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "$part ref is not a full commit: $ref" >&2; exit 1; }
+            echo "${part}_repo=$repo" >> "$GITHUB_OUTPUT"
+            echo "${part}_ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "$part: $repo @ $ref"
+          done
+
+      # Side by side, as windows/build.ps1 expects them: ../iolite_chrome_extension.
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: ${{ steps.pins.outputs.browser_repo }}
+          ref: ${{ steps.pins.outputs.browser_ref }}
+          token: ${{ secrets.IOLITE_REPOS_TOKEN }}
+          path: iolite/browser
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          repository: ${{ steps.pins.outputs.guardian_repo }}
+          ref: ${{ steps.pins.outputs.guardian_ref }}
+          token: ${{ secrets.IOLITE_REPOS_TOKEN }}
+          path: iolite/iolite_chrome_extension
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        if: env.HAS_TOKEN == 'true'
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - uses: actions/setup-node@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          node-version: '22'
+
+
+      - name: Cache the pinned Chromium download
+        if: env.HAS_TOKEN == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/iolite-browser-build/f9ef00e9de94d3eb15f3db1de8dffd9068e95a814660340d71b343903c4a54f8/chrome-win.zip
+          key: chromium-win-x64-f9ef00e9de94d3eb15f3db1de8dffd9068e95a814660340d71b343903c4a54f8
+
+      - name: Build
+        if: env.HAS_TOKEN == 'true'
+        working-directory: iolite/browser
+        shell: cmd
+        env:
+          IOLITE_RELEASE: ${{ steps.pins.outputs.version }}
+          IOLITE_BUILD_CACHE: ${{ runner.temp }}/iolite-browser-build
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File windows\build.ps1
+
+      - name: Verify and stage the ZIP
+        if: env.HAS_TOKEN == 'true'
+        working-directory: iolite/browser
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.pins.outputs.version }}
+          ZIP: ${{ steps.pins.outputs.zip }}
+        run: |
+          $Archives = @(Get-ChildItem -File dist/windows/iolite-browser-*-windows-x64.zip)
+          if ($Archives.Count -ne 1) { throw "Expected exactly one Windows browser ZIP" }
+          $Archive = $Archives[0]
+          $Extract = Join-Path $env:SystemDrive "iolite-test-$([guid]::NewGuid())"
+          try {
+            [IO.Compression.ZipFile]::ExtractToDirectory($Archive.FullName, $Extract)
+            $Root = @(Get-ChildItem -Force -LiteralPath $Extract)
+            if ($Root.Count -ne 1 -or !$Root[0].PSIsContainer -or $Root[0].Name -cne 'ioLite Browser') {
+              throw 'Expected ioLite Browser/ as the only top-level ZIP entry'
+            }
+            $App = $Root[0].FullName
+            Get-Item -LiteralPath (Join-Path $App 'ioLite Browser.exe') | Out-Null
+            $ReleaseJson = Join-Path $App 'release.json'
+            $Release = Get-Content -Raw -LiteralPath $ReleaseJson | ConvertFrom-Json
+            if ($Release.agentVaultRelease -cne $env:VERSION -or $Release.chromium -cne '160.0.8190.0') {
+              throw "Unexpected release.json: $($Release | ConvertTo-Json -Compress)"
+            }
+            Write-Host $env:ZIP
+            tar -tf $Archive.FullName
+            Write-Host ($Release | ConvertTo-Json -Compress)
+            ./windows/verify.ps1 -App $App -FreshExtraction
+          } finally {
+            if (Test-Path -LiteralPath $Extract) {
+              Remove-Item -LiteralPath $Extract -Recurse -Force -ErrorAction Continue
+            }
+          }
+          $Dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          New-Item -ItemType Directory -Path $Dist -Force | Out-Null
+          Move-Item -LiteralPath $Archive.FullName -Destination (Join-Path $Dist $env:ZIP)
+
+      - name: Build provenance
+        if: env.HAS_TOKEN == 'true' && env.RELEASE == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ steps.pins.outputs.zip }}
+
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_TOKEN == 'true'
+        with:
+          name: ${{ steps.pins.outputs.zip }}
+          path: dist/${{ steps.pins.outputs.zip }}
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ env.RELEASE == 'true' && 90 || 3 }}

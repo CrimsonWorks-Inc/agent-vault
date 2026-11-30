@@ -69,6 +69,28 @@ agent-vault browser open         # open it again later
 
 Upgrading: run the install command again, or `brew upgrade agent-vault && agent-vault upgrade`, then `agent-vault companion upgrade` and `agent-vault browser upgrade` for the apps (quit the browser first: an upgrade never quits it). `upgrade` hands the release it belongs to (or your checkout's build, if you run it from one) to the root-owned installer from your existing install, which an agent cannot edit. At a terminal it runs that through `sudo -k`, so it asks for your password or Touch ID every time; without a terminal (an agent's shell) it only prints the command.
 
+### Windows x64
+
+Download `install.ps1` from the [latest release](https://github.com/CrimsonWorks-Inc/agent-vault/releases/latest). In PowerShell, run the downloaded script and accept the Windows prompt to install the daemon as a service.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+& "$env:ProgramFiles\agent-vault\bin\agent-vault.exe" passphrase set
+```
+
+Open a new PowerShell for the app installs. ioLite Browser is available when the release includes it.
+
+```powershell
+agent-vault companion install
+agent-vault browser install
+```
+
+After upgrading the CLI, use `agent-vault companion upgrade` and `agent-vault browser upgrade`. Quit the browser before upgrading it. Use `agent-vault companion open` or `agent-vault browser open` to launch either app again.
+
+The Windows binaries are unsigned, so SmartScreen may warn. Download `SHA256SUMS` from the same release and compare the hash it lists for each ZIP with `Get-FileHash -Algorithm SHA256 $archive`, where `$archive` is the path to the downloaded ZIP. With the GitHub CLI, verify its build provenance with `gh attestation verify $archive --repo CrimsonWorks-Inc/agent-vault`.
+
+See the [Windows walkthrough](docs/windows.md) for service setup and troubleshooting.
+
 ## Build from source
 
 With the toolchain pinned in `rust/rust-toolchain.toml` (rustup installs it on first use):
@@ -522,7 +544,7 @@ suggests the UI when an authenticator is enrolled. Enroll a factor first with
 
 ### ioLite Browser
 
-The daemon also runs a proxy, on `127.0.0.1:7413`, for ioLite Browser, a Chromium build that browses only through the vault. An agent drives the browser as it would any Chromium and types a placeholder where a password goes. The vault puts the real password in on the way to that one site, and it keeps the cookies and login tokens the site sets, so the browser never holds a credential. Only hosts a stored credential may reach are decrypted; every other host is tunneled untouched. `AV_BROWSER_PORT` in the daemon's environment sets another port, and `off` turns the proxy off. `agent-vault browser install` installs the browser of this release (Apple Silicon only), checked like the companion. The design, and what it does not defend against, is in [`docs/iolite-browser.md`](docs/iolite-browser.md).
+The daemon also runs a proxy, on `127.0.0.1:7413`, for ioLite Browser, a Chromium build that browses only through the vault. An agent drives the browser as it would any Chromium and types a placeholder where a password goes. The vault puts the real password in on the way to that one site, and it keeps the cookies and login tokens the site sets, so the browser never holds a credential. Only hosts a stored credential may reach are decrypted; every other host is tunneled untouched. `AV_BROWSER_PORT` in the daemon's environment sets another port, and `off` turns the proxy off. `agent-vault browser install` installs the browser of this release on Apple Silicon and Windows x64, checked like the companion. The design, and what it does not defend against, is in [`docs/iolite-browser.md`](docs/iolite-browser.md).
 
 ## What makes it safe
 

@@ -43,11 +43,8 @@ The panic test ends all sessions and denies pending requests. Keep your
 regular vault and working credentials out of this test.
 
 1. **Install agent-vault.** On the [agent-vault releases page](https://github.com/CrimsonWorks-Inc/agent-vault/releases),
-   expand **Assets** and download the Windows `install.ps1`. If the Windows
-   assets are still in review, obtain the Windows CLI ZIP from the test
-   coordinator and follow the [manual Windows installation instructions](https://github.com/CrimsonWorks-Inc/agent-vault/blob/windows-parity/docs/windows.md#install).
-   Open PowerShell from Start and run the downloaded script from the Downloads folder.
-   If you used the manual installation, start at `Get-Service`.
+   expand **Assets** and download the Windows `install.ps1`. Open PowerShell
+   from Start and run the downloaded script from the Downloads folder.
 
    ```powershell
    cd "$env:USERPROFILE\Downloads"
@@ -63,14 +60,17 @@ regular vault and working credentials out of this test.
    passphrase at the hidden prompts. **Pass** if the service reports
    `Running` and the passphrase is accepted.
 
-2. **Download the companion.** Sign in to GitHub and open the
-   [Windows companion workflow](https://github.com/CrimsonWorks-Inc/agent-vault/actions/workflows/companion-windows.yml).
-   Choose the green run for the branch you are testing. At the bottom of the
-   run summary, choose **agent-vault-companion-windows-x64** under **Artifacts**.
-   In File Explorer, right-click the downloaded ZIP and choose **Extract All**.
-   Move the extracted executable to a permanent folder before running it.
-   For a trusted build you obtained from that workflow, SmartScreen may require
-   **More info**, then **Run anyway** if your organization allows it.
+2. **Install the companion.** Open a new PowerShell and run
+   `agent-vault companion install` to install and open the companion from
+   the same release. The Windows binaries are unsigned, so SmartScreen may
+   warn. To verify the release ZIP yourself, download it and `SHA256SUMS`
+   from the same release. Set `$archive` to the ZIP path and compare the
+   hash against its entry in `SHA256SUMS`.
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 $archive
+   gh attestation verify $archive --repo CrimsonWorks-Inc/agent-vault
+   ```
 
 3. **Open the tray and enroll Hello.** Check the hidden icons under the
    notification-area arrow if you do not see the mark. Click it and select
@@ -134,7 +134,7 @@ regular vault and working credentials out of this test.
    and the login preference follows the moved executable.
 
 9. **Report the result.** Record the Windows version from `winver`, app
-   build or artifact link, browser, theme, display scale, and the steps
+   release link, browser, theme, display scale, and the steps
    that passed or failed. If you attach screenshots, use test data and
    leave browser addresses and credentials out.
 
