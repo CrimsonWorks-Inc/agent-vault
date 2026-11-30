@@ -310,6 +310,7 @@ jobs:
           tar -tf $Path
 
       - name: Build provenance
+        if: github.event_name == 'push' || inputs.tag != ''
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/${{ steps.version.outputs.zip }}
