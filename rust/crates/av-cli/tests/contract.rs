@@ -183,13 +183,22 @@ fn help_matches_the_contract_and_scrub_help_names_the_grammar() {
     let tmp = tempfile::tempdir().unwrap();
     let help = av(tmp.path(), &["help"]);
     assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
-    assert_eq!(text(&help.stdout), HELP);
+    #[cfg(windows)]
+    let expected = HELP
+        .replace("the macOS companion app", "the Windows x64 companion app")
+        .replace(
+            "ioLite Browser (Apple Silicon)",
+            "ioLite Browser (Windows x64)",
+        );
+    #[cfg(not(windows))]
+    let expected = HELP;
+    assert_eq!(text(&help.stdout), expected);
     let json = av(tmp.path(), &["help", "--json"]);
     let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(parsed["ok"], true);
     assert_eq!(
         format!("{}\n", parsed["data"]["help"].as_str().unwrap()),
-        HELP
+        expected
     );
     let scrub = av(tmp.path(), &["cred", "scrub", "--help"]);
     let out = text(&scrub.stdout);

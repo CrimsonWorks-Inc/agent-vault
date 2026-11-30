@@ -393,7 +393,7 @@ fn corrupt(detail: &str) -> CliError {
     fail(format!("refusing a corrupt archive ({detail})"))
 }
 
-fn parse_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, usize), CliError> {
+fn parse_entries(data: &[u8], limit: usize) -> Result<(Vec<ZipEntry>, usize), CliError> {
     let eocd = find_eocd(data).ok_or_else(|| corrupt("no central directory"))?;
     if read_u16(data, eocd + 4).unwrap_or(0xffff) != 0
         || read_u16(data, eocd + 6).unwrap_or(0xffff) != 0
@@ -417,6 +417,9 @@ fn parse_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, usize), CliError> {
         .checked_add(cd_size)
         .filter(|end| *end <= eocd)
         .ok_or_else(|| corrupt("central directory"))?;
+    if total as usize > limit {
+        return Err(fail("refusing an archive with too many entries"));
+    }
     let mut entries = Vec::with_capacity(total as usize);
     let mut at = cd_offset;
     while entries.len() < total as usize && at + 46 <= cd_end {
@@ -558,10 +561,7 @@ pub(crate) fn extract(
     kind: Kind,
     limits: &Limits,
 ) -> Result<(), CliError> {
-    let (entries, cd_offset) = parse_entries(data)?;
-    if entries.len() > limits.entries {
-        return Err(fail("refusing an archive with too many entries"));
-    }
+    let (entries, cd_offset) = parse_entries(data, limits.entries)?;
     let mut declared_total = 0u64;
     for entry in &entries {
         reject_entry_name(&entry.name)?;
@@ -2229,9 +2229,9 @@ mod tests {
     /// A real executable: `--smoke-tray` writes `smoke-ok` and exits; otherwise
     /// it stays running so an upgrade has something to close.
     #[cfg(windows)]
-    fn compile_fixture(dir: &Path) -> PathBuf {
+    fn compile_fixture(dir: &Path, version: &str) -> PathBuf {
         let src = dir.join("Fixture.cs");
-        let version = four_part(VERSION);
+        let file_version = four_part(version);
         fs::write(
             &src,
             format!(
@@ -2239,9 +2239,9 @@ mod tests {
 using System;
 using System.IO;
 using System.Reflection;
-[assembly: AssemblyFileVersion("{version}")]
-[assembly: AssemblyVersion("{version}")]
-[assembly: AssemblyInformationalVersion("{cli}")]
+[assembly: AssemblyFileVersion("{file_version}")]
+[assembly: AssemblyVersion("{file_version}")]
+[assembly: AssemblyInformationalVersion("{version}")]
 class Fixture {{
   static int Main(string[] args) {{
     if (args.Length == 1 && args[0] == "--smoke-tray") {{
@@ -2253,9 +2253,7 @@ class Fixture {{
     return 1;
   }}
 }}
-"#,
-                version = version,
-                cli = VERSION
+"#
             ),
         )
         .unwrap();
@@ -2278,8 +2276,7 @@ class Fixture {{
     #[cfg(windows)]
     fn powershell_file_version(path: &Path) -> String {
         let script = "(Get-Item -LiteralPath $env:AV_APP_QUERY).VersionInfo.FileVersion";
-        let out = Command::new(powershell())
-            .unwrap()
+        let out = Command::new(powershell().unwrap())
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("AV_APP_QUERY", path)
             .output()
@@ -2328,7 +2325,7 @@ class Fixture {{
     #[test]
     fn windows_reads_the_same_file_version_as_the_parser() {
         let root = temp_dir("ver-ps");
-        let exe = compile_fixture(&root);
+        let exe = compile_fixture(&root, VERSION);
         let ours = read_file_version(&exe).unwrap().unwrap();
         let windows = powershell_file_version(&exe);
         assert_eq!(ours, windows, "parser {ours} windows {windows}");
@@ -2385,12 +2382,22 @@ class Fixture {{
     #[test]
     fn a_running_companion_is_closed_and_reopened() {
         let root = temp_dir("reopen");
-        let built = compile_fixture(&root);
+        let built = compile_fixture(&root, VERSION);
         let programs = root.join("Programs");
         let dest_dir = programs.join("agent-vault companion");
         fs::create_dir_all(&dest_dir).unwrap();
         let dest = dest_dir.join("agent-vault-companion.exe");
-        fs::copy(&built, &dest).unwrap();
+        let older = root.join("older");
+        fs::create_dir(&older).unwrap();
+        fs::copy(compile_fixture(&older, "0.0.1"), &dest).unwrap();
+        assert_eq!(
+            plan(
+                true,
+                installed_version(&COMPANION, &dest).as_deref(),
+                VERSION
+            ),
+            Plan::Replace
+        );
         let _stop = Stop {
             path: &dest,
             tree: false,
@@ -2439,7 +2446,7 @@ class Fixture {{
     #[test]
     fn an_open_browser_is_not_replaced() {
         let root = temp_dir("browser-open");
-        let built = compile_fixture(&root);
+        let built = compile_fixture(&root, VERSION);
         let dest = root.join("ioLite Browser");
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("marker.txt"), b"old").unwrap();
@@ -2489,7 +2496,7 @@ class Fixture {{
     #[test]
     fn installs_both_apps_from_local_fixture_zips_and_opens_the_companion() {
         let root = temp_dir("e2e");
-        let built = compile_fixture(&root);
+        let built = compile_fixture(&root, VERSION);
         let bytes = fs::read(&built).unwrap();
         let programs = root.join("Programs");
         fs::create_dir_all(&programs).unwrap();

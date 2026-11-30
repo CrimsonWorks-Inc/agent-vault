@@ -1372,10 +1372,10 @@ fn help_text(ctx: &Context) -> String {
   lock | unlock                        stop and resume every proxied request
   passphrase set | passphrase remove   make the lock cryptographic (or undo it)
   companion install | companion upgrade [--no-open]
-                                       the macOS companion app, for this version
+                                       {companion_app}
   companion open                       open the installed app
   browser install | browser upgrade [--no-open]
-                                       ioLite Browser (Apple Silicon), for this version
+                                       {browser_app}
   browser open                         open the installed browser
   companion status | companion remove  Touch ID in the companion app
   companion enroll <key> [--label T]   (the companion runs this for you)
@@ -1416,6 +1416,16 @@ fn help_text(ctx: &Context) -> String {
         sessions = b("sessions and placeholders"),
         approvals = b("approvals, audit, listeners"),
         ui = b("ui"),
+        companion_app = if cfg!(windows) {
+            "the Windows x64 companion app, for this version"
+        } else {
+            "the macOS companion app, for this version"
+        },
+        browser_app = if cfg!(windows) {
+            "ioLite Browser (Windows x64), for this version"
+        } else {
+            "ioLite Browser (Apple Silicon), for this version"
+        },
         mcp = b("mcp"),
         docs = b("docs"),
         json_note = d("--json on any command prints a machine-readable envelope.\n-h after any command shows just its usage; --version prints the version."),
