@@ -100,7 +100,8 @@ directory named in the error for an administrator to inspect.
 ## Install the companion and ioLite Browser
 
 `agent-vault companion install` and `agent-vault browser install` install the
-apps from this CLI's own release. `upgrade` replaces an older copy. `open`
+apps from this CLI's own release. `upgrade` replaces a copy whose installed
+version is older than this CLI. `open`
 starts the installed app. The command names and flags are the same as on
 macOS, including `--no-open`. These commands are for 64-bit Windows. Linux
 still refuses them.

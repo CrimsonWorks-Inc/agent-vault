@@ -221,6 +221,28 @@ pub(crate) fn plan(installed: bool, version: Option<&str>, ours: &str) -> Plan {
     }
 }
 
+fn install_plan(
+    p: &Product,
+    existing: bool,
+    previous: Option<&str>,
+    upgrade: bool,
+) -> Result<Plan, CliError> {
+    if upgrade && !existing {
+        return Err(fail_next(
+            format!("{} is not installed", p.the_app),
+            Exit::NotFound,
+            format!("agent-vault {} install", p.command),
+        ));
+    }
+    if upgrade && previous.and_then(|v| cmp_versions(v, VERSION)).is_none() {
+        return Err(fail(format!(
+            "could not determine the installed {} version",
+            p.what
+        )));
+    }
+    Ok(plan(existing, previous, VERSION))
+}
+
 fn is_reparse(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| av_store::platform::is_link(&meta))
 }
@@ -1411,14 +1433,7 @@ pub fn install(ctx: &Context, p: &Product, upgrade: bool, no_open: bool) -> Outc
             println!("{line}");
         }
     };
-    if upgrade && !existing {
-        return Err(fail_next(
-            format!("{} is not installed", p.the_app),
-            Exit::NotFound,
-            format!("agent-vault {} install", p.command),
-        ));
-    }
-    let step = plan(existing, previous.as_deref(), VERSION);
+    let step = install_plan(p, existing, previous.as_deref(), upgrade)?;
     if let (true, Plan::Keep | Plan::KeepNewer) = (existing, step) {
         let opened = !no_open && spawn_detached(&launch_path(p, &dest), &[]).is_ok();
         let version = previous.clone().unwrap_or_default();
@@ -1718,6 +1733,35 @@ mod tests {
         assert_eq!(plan(true, Some("0.7.0"), "0.8.0"), Plan::Replace);
         assert_eq!(plan(true, Some("0.9.0"), "0.8.0"), Plan::KeepNewer);
         assert_eq!(plan(true, None, "0.8.0"), Plan::Replace);
+    }
+
+    #[test]
+    fn upgrade_requires_a_readable_installed_version() {
+        for p in [&COMPANION, &BROWSER] {
+            assert_eq!(
+                install_plan(p, false, None, true).unwrap_err().exit,
+                Exit::NotFound
+            );
+            for version in [None, Some("unreadable")] {
+                assert!(install_plan(p, true, version, true).is_err());
+                assert_eq!(
+                    install_plan(p, true, version, false).unwrap(),
+                    Plan::Replace
+                );
+            }
+            assert_eq!(
+                install_plan(p, true, Some(VERSION), true).unwrap(),
+                Plan::Keep
+            );
+            assert_eq!(
+                install_plan(p, true, Some("0.0.1"), true).unwrap(),
+                Plan::Replace
+            );
+            assert_eq!(
+                install_plan(p, true, Some("999.0.0"), true).unwrap(),
+                Plan::KeepNewer
+            );
+        }
     }
 
     #[test]

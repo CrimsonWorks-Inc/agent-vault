@@ -1324,3 +1324,11 @@ from = "        if reserved {"
 to = "        if reserved && false {"
 test = "mac_apps::tests::windows_archive_names_cannot_alias_paths_or_devices"
 target = "windows"
+
+[[mutation]]
+name = "windows upgrade replaces an app whose installed version is unknown"
+file = "src/windows_apps.rs"
+from = "    if upgrade && previous.and_then(|v| cmp_versions(v, VERSION)).is_none() {"
+to = "    if false && upgrade && previous.and_then(|v| cmp_versions(v, VERSION)).is_none() {"
+test = "mac_apps::tests::upgrade_requires_a_readable_installed_version"
+target = "windows"
