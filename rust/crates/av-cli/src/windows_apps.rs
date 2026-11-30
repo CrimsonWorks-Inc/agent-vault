@@ -229,9 +229,17 @@ pub(crate) fn remove_any(path: &Path) {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;
     };
-    if meta.is_dir() && !av_store::platform::is_link(&meta) {
+    #[cfg(not(windows))]
+    let is_directory = meta.is_dir();
+    #[cfg(windows)]
+    let is_directory = {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
+    };
+    if is_directory && !av_store::platform::is_link(&meta) {
         let _ = fs::remove_dir_all(path);
-    } else if meta.is_dir() {
+    } else if is_directory {
         let _ = fs::remove_dir(path);
     } else {
         let _ = fs::remove_file(path);
@@ -1073,10 +1081,12 @@ $ErrorActionPreference = 'Stop'
 $p = $env:AV_APP_QUERY
 if (-not $p) { exit 2 }
 $tree = $env:AV_APP_TREE -eq '1'
+$p = $p -replace '^\\\\\?\\UNC\\', '\\' -replace '^\\\\\?\\', ''
 $prefix = $p.TrimEnd('\', '/')
 Get-CimInstance Win32_Process | ForEach-Object {
   $exe = $_.ExecutablePath
   if (-not $exe) { return }
+  $exe = $exe -replace '^\\\\\?\\UNC\\', '\\' -replace '^\\\\\?\\', ''
   $same = $exe.Equals($p, [StringComparison]::OrdinalIgnoreCase)
   $under = $tree -and ($exe.StartsWith($prefix + '\', [StringComparison]::OrdinalIgnoreCase) -or $exe.StartsWith($prefix + '/', [StringComparison]::OrdinalIgnoreCase))
   if ($same -or $under) { Write-Output $_.ProcessId }
@@ -1084,7 +1094,10 @@ Get-CimInstance Win32_Process | ForEach-Object {
 "#;
     let out = Command::new(powershell()?)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("AV_APP_QUERY", path)
+        .env(
+            "AV_APP_QUERY",
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        )
         .env("AV_APP_TREE", if tree { "1" } else { "0" })
         .env_remove("LOCALAPPDATA")
         .output()
@@ -2430,10 +2443,9 @@ class Fixture {{
         .unwrap();
         assert!(opened, "a running companion is opened again");
         assert!(wait_until(|| {
-            pids_under(&dest, false)
-                .unwrap()
-                .iter()
-                .all(|pid| !old.contains(pid))
+            let pids = pids_under(&dest, false).unwrap();
+            !pids.is_empty()
+                && pids.iter().all(|pid| !old.contains(pid))
                 && old.iter().all(|pid| !process_exists(*pid))
         }));
         let new = pids_under(&dest, false).unwrap();
