@@ -434,14 +434,13 @@ fn parse_entries(data: &[u8], limit: usize) -> Result<(Vec<ZipEntry>, usize), Cl
     let total = read_u16(data, eocd + 10).ok_or_else(|| corrupt("central directory"))?;
     let cd_size = read_u32(data, eocd + 12).ok_or_else(|| corrupt("central directory"))? as usize;
     let cd_offset = read_u32(data, eocd + 16).ok_or_else(|| corrupt("central directory"))? as usize;
-    if disk_entries != total
-        || total == 0xffff
-        || cd_size == 0xffff_ffff
-        || cd_offset == 0xffff_ffff
-    {
+    if total == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
         return Err(fail(
             "refusing an archive that needs ZIP64; this release's ZIPs do not",
         ));
+    }
+    if disk_entries != total {
+        return Err(corrupt("split archives are not accepted"));
     }
     let cd_end = cd_offset
         .checked_add(cd_size)
@@ -527,20 +526,16 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 fn inflate(method: u16, compressed: &[u8], declared: u64, cap: u64) -> Result<Vec<u8>, CliError> {
-    let allowed = declared.min(cap);
-    let mut decoded = Vec::new();
+    let decoded;
     match method {
         0 => {
             if compressed.len() as u64 != declared {
                 return Err(corrupt("stored entry length"));
             }
-            decoded.extend_from_slice(compressed);
+            decoded = compressed.to_vec();
         }
         8 => {
-            let mut decoder = flate2::read::DeflateDecoder::new(compressed).take(allowed + 1);
-            decoder
-                .read_to_end(&mut decoded)
-                .map_err(|_| corrupt("deflate"))?;
+            decoded = read_deflate(compressed, declared.min(cap))?;
             if decoded.len() as u64 != declared {
                 return Err(if decoded.len() as u64 > cap {
                     fail("refusing an archive that is too large")
@@ -554,6 +549,15 @@ fn inflate(method: u16, compressed: &[u8], declared: u64, cap: u64) -> Result<Ve
     if decoded.len() as u64 > cap {
         return Err(fail("refusing an archive that is too large"));
     }
+    Ok(decoded)
+}
+
+fn read_deflate(compressed: &[u8], allowed: u64) -> Result<Vec<u8>, CliError> {
+    let mut decoded = Vec::new();
+    flate2::read::DeflateDecoder::new(compressed)
+        .take(allowed + 1)
+        .read_to_end(&mut decoded)
+        .map_err(|_| corrupt("deflate"))?;
     Ok(decoded)
 }
 
@@ -608,11 +612,7 @@ pub(crate) fn extract(
         if is_zip_link(entry.external) {
             return Err(fail("refusing a symlink or reparse point in the archive"));
         }
-        if entry.method != 0
-            && entry.method != 8
-            && !entry.name.ends_with('/')
-            && !entry.name.ends_with('\\')
-        {
+        if entry.method != 0 && entry.method != 8 {
             return Err(fail("refusing an archive entry compressed an unknown way"));
         }
         declared_total = declared_total.saturating_add(u64::from(entry.declared));
@@ -1098,6 +1098,40 @@ fn launch_path(p: &Product, dest: &Path) -> PathBuf {
 
 #[cfg(windows)]
 pub(crate) fn pids_under(path: &Path, tree: bool) -> Result<Vec<u32>, CliError> {
+    matching_pids(path, tree, None)
+}
+
+#[cfg(windows)]
+fn reject_process_links(path: &Path) -> Result<(), CliError> {
+    if path.ancestors().any(is_reparse) {
+        return Err(fail(format!("refusing a link at {}", path.display())));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn strictly_below(candidate: &Path, root: &Path) -> bool {
+    candidate != root && candidate.starts_with(root)
+}
+
+#[cfg(windows)]
+fn matching_pids(path: &Path, tree: bool, pid: Option<u32>) -> Result<Vec<u32>, CliError> {
+    let canonical_programs = if tree {
+        let local = local_app_data()?;
+        fs::canonicalize(local)
+            .ok()
+            .map(|root| root.join("Programs"))
+    } else {
+        None
+    };
+    reject_process_links(path)?;
+    let canonical = fs::canonicalize(path).ok().filter(|candidate| {
+        !tree
+            || canonical_programs
+                .as_ref()
+                .is_some_and(|root| strictly_below(candidate, root))
+    });
+    reject_process_links(path)?;
     let script = r#"
 $ErrorActionPreference = 'Stop'
 function Normalize-ImagePath([string] $path) {
@@ -1105,8 +1139,13 @@ function Normalize-ImagePath([string] $path) {
 }
 $tree = $env:AV_APP_TREE -eq '1'
 $paths = @($env:AV_APP_QUERY, $env:AV_APP_CANONICAL) |
-  ForEach-Object { Normalize-ImagePath $_ }
-foreach ($process in (Get-CimInstance Win32_Process)) {
+  Where-Object { $_ } | ForEach-Object { Normalize-ImagePath $_ }
+$processes = if ($env:AV_APP_PID) {
+  Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $env:AV_APP_PID)
+} else {
+  Get-CimInstance Win32_Process
+}
+foreach ($process in $processes) {
   if (-not $process.ExecutablePath) { continue }
   $exe = Normalize-ImagePath $process.ExecutablePath
   foreach ($path in $paths) {
@@ -1123,7 +1162,11 @@ foreach ($process in (Get-CimInstance Win32_Process)) {
         .env("AV_APP_QUERY", path)
         .env(
             "AV_APP_CANONICAL",
-            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            canonical.as_deref().unwrap_or(Path::new("")),
+        )
+        .env(
+            "AV_APP_PID",
+            pid.map(|pid| pid.to_string()).unwrap_or_default(),
         )
         .env("AV_APP_TREE", if tree { "1" } else { "0" })
         .env_remove("LOCALAPPDATA")
@@ -1154,13 +1197,16 @@ pub(crate) fn running(p: &Product, dest: &Path) -> Result<bool, CliError> {
 }
 
 #[cfg(windows)]
-pub(crate) fn taskkill(pid: u32, force: bool) -> bool {
+fn taskkill(path: &Path, tree: bool, pid: u32, force: bool) -> bool {
     let Ok(exe) = system_exe("taskkill.exe") else {
         return false;
     };
     let mut args = vec!["/PID".to_string(), pid.to_string()];
     if force {
         args.push("/F".into());
+    }
+    if !matching_pids(path, tree, Some(pid)).is_ok_and(|pids| pids.contains(&pid)) {
+        return false;
     }
     Command::new(exe)
         .args(&args)
@@ -1182,7 +1228,7 @@ fn stop_running(p: &Product, dest: &Path) -> bool {
             return true;
         }
         for pid in pids {
-            let _ = taskkill(pid, forced);
+            let _ = taskkill(dest, false, pid, forced);
         }
         if start.elapsed() > Duration::from_secs(3) {
             forced = true;
@@ -1226,20 +1272,41 @@ pub(crate) fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), CliError> 
 #[cfg(windows)]
 fn launch_detached(exe: &Path, args: &[&str]) -> Result<std::process::Child, CliError> {
     use std::os::windows::process::CommandExt;
-    // DETACHED_PROCESS: the child does not inherit this console.
-    // CREATE_NEW_PROCESS_GROUP: Ctrl+C here is not delivered to it.
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    };
+
+    let system = system_dir()?;
+    let windows = system.parent().expect("System32 has a parent");
     let mut cmd = Command::new(exe);
     cmd.args(args)
+        .env_clear()
+        .env("SystemRoot", windows)
+        .env("WINDIR", windows)
+        .env("PATH", &system)
+        .env("LOCALAPPDATA", local_app_data()?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        .stderr(Stdio::null());
+    for key in ["USERPROFILE", "APPDATA", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
-    cmd.spawn()
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .or_else(|e| {
+            if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                cmd.creation_flags(flags).spawn()
+            } else {
+                Err(e)
+            }
+        })
         .map_err(|e| fail(format!("Windows could not open {}: {e}", exe.display())))
 }
 
@@ -1248,8 +1315,17 @@ fn fetch(url: &str, to: &Path, max: u64) -> bool {
     let Ok(curl) = system_exe("curl.exe") else {
         return false;
     };
-    let max = max.to_string();
-    Command::new(curl)
+    download_command(&curl, url, to, max)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn download_command(curl: &Path, url: &str, to: &Path, max: u64) -> Command {
+    let mut command = Command::new(curl);
+    command
         .args([
             "-q",
             "-fsSL",
@@ -1259,15 +1335,12 @@ fn fetch(url: &str, to: &Path, max: u64) -> bool {
             "=https",
             "--tlsv1.2",
             "--max-filesize",
-            &max,
+            &max.to_string(),
             "-o",
         ])
         .arg(to)
-        .arg(url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .arg(url);
+    command
 }
 
 #[cfg(windows)]
@@ -1771,6 +1844,92 @@ mod tests {
                 Plan::KeepNewer
             );
         }
+    }
+
+    #[test]
+    fn rejects_unsupported_zip_headers() {
+        let zip = zip_of(&[file("agent-vault-companion.exe", b"valid")]);
+        let end = find_eocd(&zip).unwrap();
+        let central = read_u32(&zip, end + 16).unwrap() as usize;
+        for (offset, value, expected) in [
+            (end + 4, 1, "split archives"),
+            (end + 6, 1, "split archives"),
+            (end + 8, 0, "split archives"),
+            (end + 10, 0xff, "ZIP64"),
+            (end + 16, 0xff, "ZIP64"),
+            (central + 8, 1, "encrypted archive"),
+            (central + 46, 0xff, "not UTF-8"),
+        ] {
+            let mut changed = zip.clone();
+            changed[offset] = value;
+            if expected == "ZIP64" {
+                let width = if offset == end + 10 { 2 } else { 4 };
+                changed[offset..offset + width].fill(value);
+            }
+            let error = parse_entries(&changed, COMPANION.max_entries)
+                .err()
+                .unwrap();
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+
+        let mut encrypted_local = zip.clone();
+        encrypted_local[6] = 1;
+        assert!(local_name(&encrypted_local, 0)
+            .unwrap_err()
+            .message
+            .contains("local header"));
+        let mut non_utf8_local = zip;
+        non_utf8_local[30] = 0xff;
+        assert!(local_name(&non_utf8_local, 0)
+            .unwrap_err()
+            .message
+            .contains("not UTF-8"));
+    }
+
+    #[test]
+    fn rejects_unknown_compression_before_writing_any_files() {
+        let stage = tempfile::tempdir().unwrap();
+        let mut unknown = file("ioLite Browser/other", b"unknown");
+        unknown.method = 99;
+        let zip = zip_of(&[file("ioLite Browser/ioLite Browser.exe", b"valid"), unknown]);
+        let error = extract(&zip, stage.path(), Kind::Browser, &limits_of(&BROWSER)).unwrap_err();
+        assert!(error.message.contains("compressed an unknown way"));
+        assert_eq!(stage.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn deflate_output_is_bounded_and_matches_the_declared_size() {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&[0; 64]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_eq!(read_deflate(&compressed, 7).unwrap().len(), 8);
+        for declared in [32, 128] {
+            assert!(inflate(8, &compressed, declared, 256)
+                .unwrap_err()
+                .message
+                .contains("deflate length"));
+        }
+        assert_eq!(inflate(8, &compressed, 64, 256).unwrap().len(), 64);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn curl_ignores_configuration_and_uses_https_for_downloads_and_redirects() {
+        let command = download_command(
+            Path::new("curl.exe"),
+            "https://example.test/release.zip",
+            Path::new("release.zip"),
+            42,
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args[0], "-q");
+        for flag in ["--proto", "--proto-redir"] {
+            assert!(args
+                .windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == "=https"));
+        }
+        assert!(args.iter().any(|arg| *arg == "--tlsv1.2"));
     }
 
     #[test]
@@ -2315,6 +2474,9 @@ class Fixture {{
       File.WriteAllText(Path.Combine(where, "smoke-ok"), "ok");
       return 0;
     }}
+    if (args.Length == 1 && args[0] == "--check-env") {{
+      return Environment.GetEnvironmentVariable("AV_TEST_PRIVATE_ENV") == null ? 0 : 1;
+    }}
     System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
     return 1;
   }}
@@ -2427,7 +2589,7 @@ class Fixture {{
                 return;
             };
             for pid in pids {
-                let _ = taskkill(pid, true);
+                let _ = taskkill(self.path, self.tree, pid, true);
             }
         }
     }
@@ -2442,6 +2604,78 @@ class Fixture {{
             std::thread::sleep(Duration::from_millis(200));
         }
         false
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn launched_apps_do_not_inherit_private_environment_variables() {
+        const TEST: &str =
+            "mac_apps::tests::launched_apps_do_not_inherit_private_environment_variables";
+        const PRIVATE: &str = "AV_TEST_PRIVATE_ENV";
+        if std::env::var_os(PRIVATE).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(PRIVATE, "fixture-value")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{stderr}"
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let fixture = compile_fixture(root.path(), VERSION);
+        assert!(launch_detached(&fixture, &["--check-env"])
+            .unwrap()
+            .wait()
+            .unwrap()
+            .success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_process_trees_stay_under_programs() {
+        let programs = Path::new(r"C:\User\Programs");
+        assert!(strictly_below(&programs.join("ioLite Browser"), programs));
+        assert!(!strictly_below(programs, programs));
+        assert!(!strictly_below(
+            Path::new(r"C:\User\Programs Elsewhere"),
+            programs
+        ));
+        assert!(!strictly_below(Path::new(r"C:\"), programs));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn processes_match_the_full_image_path() {
+        let root = tempfile::tempdir().unwrap();
+        let built = compile_fixture(root.path(), VERSION);
+        let installed = root.path().join("installed");
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&installed).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        let dest = installed.join("agent-vault-companion.exe");
+        let other = elsewhere.join("agent-vault-companion.exe");
+        fs::copy(&built, &dest).unwrap();
+        fs::copy(&built, &other).unwrap();
+        let mut first = launch_detached(&dest, &[]).unwrap();
+        let mut second = launch_detached(&other, &[]).unwrap();
+        let first_pid = first.id();
+        let second_pid = second.id();
+        let seen =
+            wait_until(|| pids_under(&other, false).is_ok_and(|pids| pids.contains(&second_pid)));
+        let matches = pids_under(&dest, false);
+        let killed = taskkill(&dest, false, second_pid, true);
+        let _ = first.kill();
+        let _ = second.kill();
+        first.wait().unwrap();
+        second.wait().unwrap();
+        assert!(seen, "the second fixture was running");
+        assert_eq!(matches.unwrap(), vec![first_pid]);
+        assert!(!killed, "the PID was rechecked against the install path");
     }
 
     #[cfg(windows)]
@@ -2517,6 +2751,7 @@ class Fixture {{
         fs::write(dest.join("marker.txt"), b"old").unwrap();
         let exe = dest.join("ioLite Browser.exe");
         fs::copy(&built, &exe).unwrap();
+        let dest = fs::canonicalize(&dest).unwrap();
         let _stop = Stop {
             path: &dest,
             tree: true,
@@ -2668,6 +2903,8 @@ class Fixture {{
             "{}",
             String::from_utf8_lossy(&made.stderr)
         );
+        let process_error = pids_under(&link, true).unwrap_err();
+        assert!(process_error.message.contains("refusing a link"));
         let err = ensure_dir(&link).unwrap_err();
         assert!(err.message.contains("refusing a link"), "{}", err.message);
         assert_eq!(fs::read(target.join("secret.txt")).unwrap(), b"keep");

@@ -147,6 +147,15 @@ Authenticode signing is planned separately. The SHA256SUMS digest and the
 build provenance are the check that the file is the one this release
 published.
 
+### Per-user install limits
+
+Any software running as your Windows user, including an agent, can write to
+these install folders and replace the apps directly. The checksum and
+available build provenance protect against a tampered download. Treat these
+apps as user-writable when running agents or other software under the same
+account. A possible future system-wide install under Program Files could
+require administrator access to replace the apps.
+
 ## Windows 11 checklist
 
 1. Install as above and close the elevated shell. `Get-Service agent-vault`
