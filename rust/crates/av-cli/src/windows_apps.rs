@@ -1100,24 +1100,29 @@ fn launch_path(p: &Product, dest: &Path) -> PathBuf {
 pub(crate) fn pids_under(path: &Path, tree: bool) -> Result<Vec<u32>, CliError> {
     let script = r#"
 $ErrorActionPreference = 'Stop'
-$p = $env:AV_APP_QUERY
-if (-not $p) { exit 2 }
+function Normalize-ImagePath([string] $path) {
+    $path -replace '^\\\\\?\\UNC\\', '\\' -replace '^\\\\\?\\', ''
+}
 $tree = $env:AV_APP_TREE -eq '1'
-$p = $p -replace '^\\\\\?\\UNC\\', '\\' -replace '^\\\\\?\\', ''
-$prefix = $p.TrimEnd('\', '/')
-Get-CimInstance Win32_Process | ForEach-Object {
-  $exe = $_.ExecutablePath
-  if (-not $exe) { return }
-  $exe = $exe -replace '^\\\\\?\\UNC\\', '\\' -replace '^\\\\\?\\', ''
-  $same = $exe.Equals($p, [StringComparison]::OrdinalIgnoreCase)
-  $under = $tree -and ($exe.StartsWith($prefix + '\', [StringComparison]::OrdinalIgnoreCase) -or $exe.StartsWith($prefix + '/', [StringComparison]::OrdinalIgnoreCase))
-  if ($same -or $under) { Write-Output $_.ProcessId }
+$paths = @($env:AV_APP_QUERY, $env:AV_APP_CANONICAL) |
+  ForEach-Object { Normalize-ImagePath $_ }
+foreach ($process in (Get-CimInstance Win32_Process)) {
+  if (-not $process.ExecutablePath) { continue }
+  $exe = Normalize-ImagePath $process.ExecutablePath
+  foreach ($path in $paths) {
+    if ($exe.Equals($path, [StringComparison]::OrdinalIgnoreCase) -or
+        ($tree -and $exe.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase))) {
+      Write-Output $process.ProcessId
+      break
+    }
+  }
 }
 "#;
     let out = Command::new(powershell()?)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("AV_APP_QUERY", path)
         .env(
-            "AV_APP_QUERY",
+            "AV_APP_CANONICAL",
             fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
         )
         .env("AV_APP_TREE", if tree { "1" } else { "0" })
@@ -1215,6 +1220,11 @@ fn refuse_if_browser_is_open(p: &Product, dest: &Path) -> Result<(), CliError> {
 /// Start `exe` with no console of this process. `spawn` does not wait.
 #[cfg(windows)]
 pub(crate) fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), CliError> {
+    launch_detached(exe, args).map(|_| ())
+}
+
+#[cfg(windows)]
+fn launch_detached(exe: &Path, args: &[&str]) -> Result<std::process::Child, CliError> {
     use std::os::windows::process::CommandExt;
     // DETACHED_PROCESS: the child does not inherit this console.
     // CREATE_NEW_PROCESS_GROUP: Ctrl+C here is not delivered to it.
@@ -1230,7 +1240,6 @@ pub(crate) fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), CliError> 
         cmd.current_dir(dir);
     }
     cmd.spawn()
-        .map(|_| ())
         .map_err(|e| fail(format!("Windows could not open {}: {e}", exe.display())))
 }
 
@@ -2317,7 +2326,7 @@ class Fixture {{
         let exe = dir.join("fixture.exe");
         let out = Command::new(framework_csc())
             .arg("/nologo")
-            .arg("/target:exe")
+            .arg("/target:winexe")
             .arg(format!("/out:{}", exe.display()))
             .arg(&src)
             .output()
@@ -2512,8 +2521,25 @@ class Fixture {{
             path: &dest,
             tree: true,
         };
-        spawn_detached(&exe, &[]).unwrap();
-        assert!(wait_until(|| running(&BROWSER, &dest).unwrap()));
+        let mut child = launch_detached(&exe, &[]).unwrap();
+        let pid = child.id();
+        let found = wait_until(|| running(&BROWSER, &dest).unwrap());
+        if !found {
+            let out = Command::new(powershell().unwrap())
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "(Get-CimInstance Win32_Process -Filter $env:AV_TEST_PID).ExecutablePath",
+                ])
+                .env("AV_TEST_PID", format!("ProcessId = {pid}"))
+                .output()
+                .unwrap();
+            let observed = String::from_utf8_lossy(&out.stdout);
+            let exit = child.try_wait().unwrap();
+            let _ = child.kill();
+            panic!("browser process {pid}: exit={exit:?}, path={observed:?}, expected={exe:?}");
+        }
         let release =
             format!("{{\"agentVaultRelease\":\"{VERSION}\",\"chromium\":\"160.0.8190.0\"}}");
         let zip_bytes = zip_of(&[
