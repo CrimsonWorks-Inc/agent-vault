@@ -2538,6 +2538,7 @@ class Fixture {{
             let observed = String::from_utf8_lossy(&out.stdout);
             let exit = child.try_wait().unwrap();
             let _ = child.kill();
+            let _ = child.wait();
             panic!("browser process {pid}: exit={exit:?}, path={observed:?}, expected={exe:?}");
         }
         let release =
@@ -2571,6 +2572,8 @@ class Fixture {{
         assert!(err.next.unwrap().contains("quit ioLite Browser"));
         assert_eq!(fs::read(dest.join("marker.txt")).unwrap(), b"old");
         assert!(running(&BROWSER, &dest).unwrap(), "the browser was quit");
+        child.kill().unwrap();
+        child.wait().unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 
