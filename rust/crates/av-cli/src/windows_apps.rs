@@ -2751,7 +2751,6 @@ class Fixture {{
         fs::write(dest.join("marker.txt"), b"old").unwrap();
         let exe = dest.join("ioLite Browser.exe");
         fs::copy(&built, &exe).unwrap();
-        let dest = fs::canonicalize(&dest).unwrap();
         let _stop = Stop {
             path: &dest,
             tree: true,
