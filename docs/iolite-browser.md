@@ -1,6 +1,6 @@
 # ioLite Browser: design note
 
-Status: built and tested against local sites; not released.
+Status: ships with agent-vault releases that include ioLite Browser.
 - **Phase 1, verified against real Chrome and a real site.**
   - Chromium trusts the vault's certificate by key hash in its own profile, and refuses it without.
   - A form login with a placeholder reaches the site with the real password.
@@ -14,7 +14,7 @@ Where the code lives:
 
 ## Installing
 
-The browser ships with agent-vault's releases, for Apple Silicon Macs:
+Run these commands on an Apple Silicon Mac or a Windows x64 PC with agent-vault installed:
 
 ```
 agent-vault browser install    # this release's browser, checked, then opened
@@ -22,8 +22,8 @@ agent-vault browser upgrade    # after upgrading the CLI; quit the browser first
 agent-vault browser open
 ```
 
-- **Where it is built.** The release workflow's `browser` job (`.github/workflows/browser.yml`) builds it from `iolite_browser` and ioLite Guardian at the commits `packaging/browser/sources.json` pins. The release carries it as `iolite-browser-<version>.dmg`, listed in `SHA256SUMS`, with build provenance.
-- **How the CLI checks it.** As for the companion: the checksum; the build provenance, when `gh` is installed; and the app's bundle id, its signature, and the release it says it belongs to. The browser's own version is Chromium's, so the release is a key of its own, `AgentVaultRelease`.
+- **Where it is built.** The release workflow's `browser` job (`.github/workflows/browser.yml`) builds it from `iolite_browser` and ioLite Guardian at the commits `packaging/browser/sources.json` pins. The release carries `iolite-browser-<version>.dmg` for macOS and `iolite-browser-<version>-windows-x64.zip` for Windows. Both archives are listed in `SHA256SUMS` and have build provenance.
+- **How the CLI checks it.** The CLI checks the archive checksum and verifies build provenance when `gh` is installed. On macOS it also checks the app's bundle ID, signature, and `AgentVaultRelease`. On Windows it checks the archive layout and the release recorded in `release.json`. The Windows binaries are unsigned, so SmartScreen may warn.
 - **Why it opens without notarization.** curl puts no quarantine mark on what it downloads, so macOS opens the checked copy without asking.
 - **The Homebrew cask** (`crimsonworks-inc/tap/iolite-browser`) installs the same `.dmg`. Homebrew marks it as downloaded, so macOS won't open that copy until the browser is notarized. Its caveats point at `agent-vault browser install`.
 - **Upgrades never quit the browser.** It holds your tabs, so an upgrade asks you to quit it first.

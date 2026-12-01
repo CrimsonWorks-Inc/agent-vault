@@ -1,11 +1,13 @@
-# Release: push a tag like v0.3.0 and this builds agent-vault for macOS and
-# Linux, the companion app for macOS, and ioLite Browser for Apple Silicon
-# (browser.yml), attaches the archives, the apps' .dmgs and SHA256SUMS to a
-# GitHub release, and records build provenance for each of them.
+# Release: push a tag like v0.9.0 to build the CLI for macOS, Linux and
+# Windows x64, the companion for macOS and Windows x64, and ioLite Browser for
+# Apple Silicon and Windows x64 (browser.yml). The release attaches the
+# archives and SHA256SUMS and records build provenance for each archive.
 #
-# Users verify an archive before they ever run it as root:
+# The Windows binaries are unsigned and SmartScreen may warn. Before running
+# them, compare Get-FileHash -Algorithm SHA256 <archive> with SHA256SUMS and run
+#   gh attestation verify <archive> --repo CrimsonWorks-Inc/agent-vault
+# On macOS and Linux, check hashes with:
 #   shasum -a 256 -c SHA256SUMS --ignore-missing
-#   gh attestation verify agent-vault-<version>-<target>.tar.gz --repo CrimsonWorks-Inc/agent-vault
 #
 # Optional, switched on by repository secrets (skipped when they are absent):
 #   macOS signing and notarization: APPLE_CERTIFICATE_P12 (base64),
@@ -27,8 +29,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build (for a re-run)'
-        required: true
+        description: 'Existing release tag to re-run (leave blank to dry-run the Windows companion)'
+        required: false
 
 permissions:
   contents: read
@@ -39,6 +41,7 @@ env:
 
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.tag != ''
     strategy:
       fail-fast: false
       matrix:
@@ -165,6 +168,7 @@ jobs:
   # the Apple secrets are set (ad hoc otherwise, and macOS then asks the user
   # to allow it the first time it opens).
   companion:
+    if: github.event_name == 'push' || inputs.tag != ''
     # The universal (arm64 + x86_64) build needs Xcode 26: Xcode 16's build
     # system refuses the package's Swift language mode for multi-arch builds.
     # Same image as the companion CI workflow.
@@ -244,7 +248,81 @@ jobs:
           path: desktop/build/${{ steps.version.outputs.dmg }}
           if-no-files-found: error
 
+  companion-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: windows-companion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Version
+        id: version
+        env:
+          TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
+        run: |
+          $Version = (Select-String -Path ../rust/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -and $env:TAG -cne "v$Version") {
+            throw "Tag $env:TAG does not match rust/Cargo.toml version $Version"
+          }
+          "version=$Version" >> $env:GITHUB_OUTPUT
+          "zip=agent-vault-companion-$Version-windows-x64.zip" >> $env:GITHUB_OUTPUT
+
+      - run: dotnet build AgentVault.Companion.sln --configuration Release -warnaserror
+      - run: dotnet test Tests --configuration Release --no-build
+      - name: Publish the single-file executable
+        run: >-
+          dotnet publish App --configuration Release --runtime win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=None -p:DebugSymbols=false -p:Version=${{ steps.version.outputs.version }}
+          -warnaserror --output publish
+
+      - name: Smoke-test the published tray executable
+        run: |
+          $Process = Start-Process -FilePath ./publish/agent-vault-companion.exe -ArgumentList '--smoke-tray' -Wait -PassThru
+          if ($Process.ExitCode -ne 0) { exit $Process.ExitCode }
+
+      - name: Verify version and archive layout
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP: ${{ steps.version.outputs.zip }}
+        run: |
+          $Exe = Get-Item ./publish/agent-vault-companion.exe
+          $Info = $Exe.VersionInfo
+          Write-Host "File version: $($Info.FileVersion); product version: $($Info.ProductVersion)"
+          if ($Info.FileVersion -ne $env:VERSION -or $Info.ProductVersion -ne $env:VERSION) {
+            throw "Expected file and product version $env:VERSION"
+          }
+          New-Item -ItemType Directory -Path ../dist -Force | Out-Null
+          $Path = Join-Path ../dist $env:ZIP
+          Compress-Archive -LiteralPath $Exe.FullName -DestinationPath $Path
+          Write-Host $env:ZIP
+          tar -tf $Path
+
+      - name: Build provenance
+        if: github.event_name == 'push' || inputs.tag != ''
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/${{ steps.version.outputs.zip }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.zip }}
+          path: dist/${{ steps.version.outputs.zip }}
+          if-no-files-found: error
+
   browser:
+    if: github.event_name == 'push' || inputs.tag != ''
     uses: ./.github/workflows/browser.yml
     permissions:
       contents: read
@@ -256,7 +334,7 @@ jobs:
       IOLITE_REPOS_TOKEN: ${{ secrets.IOLITE_REPOS_TOKEN }}
 
   release:
-    needs: [build, companion, browser]
+    needs: [build, companion, companion-windows, browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write

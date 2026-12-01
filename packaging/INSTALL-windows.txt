@@ -1,7 +1,16 @@
 agent-vault for Windows x64
 
-Verify the ZIP against the matching SHA256SUMS from the release before
-extracting it. From an elevated PowerShell, run:
+The Windows binaries are unsigned. SmartScreen may warn when they open.
+Before extracting a ZIP, download SHA256SUMS from the same release, set
+$archive to the path of the ZIP, and run:
+
+  Get-FileHash -Algorithm SHA256 $archive
+  gh attestation verify $archive --repo CrimsonWorks-Inc/agent-vault
+
+Compare the hash to the entry for that ZIP in SHA256SUMS. The gh command
+checks build provenance.
+
+From an elevated PowerShell, run:
 
   & '.\bin\agent-vault.exe' system-setup install --user 'COMPUTER\username'
 
@@ -11,6 +20,13 @@ can also install directly from GitHub with the release's install.ps1.
 From an ordinary PowerShell, run:
 
   & "$env:ProgramFiles\agent-vault\bin\agent-vault.exe" passphrase set
+
+To add the apps from this release, open a new PowerShell and run:
+
+  agent-vault companion install
+  agent-vault browser install
+
+The browser is available when the release includes it.
 
 See https://github.com/CrimsonWorks-Inc/agent-vault/blob/main/docs/windows.md
 for the Windows walkthrough and security limits.

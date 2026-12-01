@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0
+
+- **Windows x64 support.** The release includes the CLI, the daemon as a
+  Windows service and the `install.ps1` installer, plus the Windows tray
+  companion and ioLite Browser when the release includes the browser.
+  `agent-vault companion install` and `agent-vault browser install` install
+  the Windows apps. Both also support `upgrade` and `open`.
+- **Windows security hardening.** PRs #46–#48 harden the installer and
+  upgrade recovery, protect the service directories and control pipe
+  with Windows ACLs and explicit ownership, reject remote pipe clients,
+  and verify the installed service owner from protected setup state.
+  CI exercises the service under a standard user and checks that it
+  refuses remote pipe opens.
+- **Updated browser and Guardian pins.** The release builds from
+  `iolite_browser` at `4e8906269ffd34ff52ca60aae3d6a891617121bd` and
+  `iolite_chrome_extension` at `ddf157308a69da64204073a386929944debdd95f`.
+  These include the Windows browser build and Guardian's managed-policy fix.
+- **Windows release verification.** The unsigned Windows ZIPs are listed
+  in `SHA256SUMS` and have GitHub build provenance. SmartScreen may warn.
+
 ## 0.8.0
 
 - **ioLite Browser installs from the CLI.** On an Apple Silicon Mac,

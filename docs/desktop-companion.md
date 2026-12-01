@@ -1,6 +1,6 @@
 # Desktop companion: design note
 
-Status: version 0.4, a native macOS app in Swift (`desktop/`). It replaces the 0.3 prototype, which was built with Tauri; the rules below carried over unchanged, and so did their tests. macOS only.
+Status: version 0.4, a native macOS app in Swift (`desktop/`). It replaces the 0.3 prototype, which was built with Tauri; the rules below carried over unchanged, and so did their tests.
 
 ## Why
 
@@ -154,7 +154,7 @@ A design that fits: each device has its own key pair; the vault's contents are e
 - **Borrowed touch.** The platform's Touch ID dialog says who is asking, not what for. The companion makes approving easier to reach, so an agent that triggers a request at the moment the user expected a different one has one more chance of borrowing a touch. The web UI's operation display and the audit log remain the defence.
 - **Automation.** An agent with macOS accessibility permission could click the island or the menu. Every command it would reach is one the agent could already run.
 - **Not signed for download.** The CI build is signed ad hoc. Without an Apple Developer ID signature and notarization, macOS blocks a copy downloaded by a browser or the Homebrew cask, and may suppress its notifications; the island works regardless. `agent-vault companion install` installs a checked copy that macOS opens (see *Installing*). A local `scripts/bundle.sh` build signs with the developer's own Apple Development certificate. Signing for download needs the project's Apple credentials as repository secrets.
-- **macOS only.** The 0.3 prototype compiled for Linux and Windows but had only been run on macOS; the native app is macOS only. A Linux tray companion would be its own small app over the same CLI rules.
+- **Platform support.** The native Swift app runs on macOS. Windows has a separate [native tray companion](../windows-companion/README.md). A Linux tray companion would be its own small app over the same CLI rules.
 - **The key's handle is a file the user's account can read.** Using it still takes the enrolled fingerprint, but a process running as the user could ask the Secure Enclave to sign with it, for a challenge of its own, and hope the user touches the sensor: the borrowed-touch risk of any platform authenticator. macOS's prompt names the process that asks, so a prompt that does not say "agent-vault companion" should be refused. Keeping the key in the data-protection keychain under the companion's own access group would stop other processes from using it at all; that needs a provisioning profile, so it waits for Developer ID signing.
 - **Touch ID in the island needs a vault that knows it.** An older installed vault has no `companion` command; the island says so and uses the web UI or Terminal.
 
