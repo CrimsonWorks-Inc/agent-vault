@@ -22,52 +22,21 @@ pub mod files;
 pub(crate) mod http_client;
 #[cfg(unix)]
 pub mod mac_apps;
-/// The macOS companion and browser apps are not on Windows yet: the
-/// commands exist so scripts fail with a plain answer, not a missing
-/// command (docs/windows.md).
+/// Windows install of the companion and ioLite Browser. Same commands as
+/// macOS; Linux keeps the refusal in the unix [`mac_apps`].
 #[cfg(windows)]
-pub mod mac_apps {
-    use crate::{Context, Outcome};
-    use av_core::errors::Exit;
-
-    /// One of the macOS apps (shape kept so call sites do not change).
-    #[derive(Debug)]
-    pub struct Product {
-        /// What messages call it.
-        pub what: &'static str,
-    }
-
-    /// The companion app.
-    pub const COMPANION: Product = Product { what: "companion" };
-    /// ioLite Browser.
-    pub const BROWSER: Product = Product { what: "browser" };
-
-    fn not_on_windows(p: &Product) -> Outcome {
-        Err(crate::CliError {
-            message: format!("the {} app is not on Windows yet", p.what),
-            exit: Exit::Usage,
-            next: None,
-            problem: None,
-            skew: false,
-        })
-    }
-
-    /// Not on Windows yet.
-    pub fn install(_ctx: &Context, p: &Product, _upgrade: bool, _no_open: bool) -> Outcome {
-        let _ = _ctx;
-        not_on_windows(p)
-    }
-
-    /// Not on Windows yet.
-    pub fn open(_ctx: &Context, p: &Product) -> Outcome {
-        not_on_windows(p)
-    }
-}
+#[path = "windows_apps.rs"]
+pub mod mac_apps;
 pub mod mcp_install;
 pub mod policy_input;
 pub mod prompt;
 pub mod setup;
 pub mod watch;
+/// The archive checks compile into non-Windows test runs so they are
+/// exercised here. The Windows build uses the module above.
+#[cfg(all(test, not(windows)))]
+#[path = "windows_apps.rs"]
+mod windows_apps;
 pub mod wizards;
 
 use std::io::{BufRead, BufReader, Write};
@@ -1403,10 +1372,10 @@ fn help_text(ctx: &Context) -> String {
   lock | unlock                        stop and resume every proxied request
   passphrase set | passphrase remove   make the lock cryptographic (or undo it)
   companion install | companion upgrade [--no-open]
-                                       the macOS companion app, for this version
+                                       {companion_app}
   companion open                       open the installed app
   browser install | browser upgrade [--no-open]
-                                       ioLite Browser (Apple Silicon), for this version
+                                       {browser_app}
   browser open                         open the installed browser
   companion status | companion remove  Touch ID in the companion app
   companion enroll <key> [--label T]   (the companion runs this for you)
@@ -1447,6 +1416,16 @@ fn help_text(ctx: &Context) -> String {
         sessions = b("sessions and placeholders"),
         approvals = b("approvals, audit, listeners"),
         ui = b("ui"),
+        companion_app = if cfg!(windows) {
+            "the Windows x64 companion app, for this version"
+        } else {
+            "the macOS companion app, for this version"
+        },
+        browser_app = if cfg!(windows) {
+            "ioLite Browser (Windows x64), for this version"
+        } else {
+            "ioLite Browser (Apple Silicon), for this version"
+        },
         mcp = b("mcp"),
         docs = b("docs"),
         json_note = d("--json on any command prints a machine-readable envelope.\n-h after any command shows just its usage; --version prints the version."),

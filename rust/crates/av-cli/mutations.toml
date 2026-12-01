@@ -780,12 +780,8 @@ target = "unix"
 [[mutation]]
 name = "a release directory beside the CLI wins over the checkout it runs in"
 file = "src/commands.rs"
-from = '''        if crate::setup::is_checkout(dir) {
-            return checkout;
-        }'''
-to = '''        if false && crate::setup::is_checkout(dir) {
-            return checkout;
-        }'''
+from = "        let in_checkout = dir.ancestors().any(crate::setup::is_checkout);"
+to = "        let in_checkout = false;"
 test = "a_release_directory_is_an_install_source"
 target = "unix"
 
@@ -1106,3 +1102,406 @@ to = '&& av_daemon::peercred::effective_uid() == Some(u32::MAX)'
 test = "elevated_upgrade_options_are_handled_before_ordinary_cli_startup"
 target = "windows"
 test_suite = "windows_binary"
+
+[[mutation]]
+name = "windows install refuses a zip entry that escapes"
+file = "src/windows_apps.rs"
+from = '        if part == ".." {'
+to = '        if part == "..." {'
+test = "mac_apps::tests::a_zip_slip_entry_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install refuses an absolute zip entry"
+file = "src/windows_apps.rs"
+from = '''    if name.starts_with('/') || name.starts_with('\\') {'''
+to = '''    if name.starts_with("//") || name.starts_with("\\\\") {'''
+test = "mac_apps::tests::an_absolute_zip_entry_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install refuses a drive or UNC zip entry"
+file = "src/windows_apps.rs"
+from = '''    if name.starts_with("\\\\") || name.starts_with("//") || name.contains(':') {'''
+to = '''    if name.starts_with("\\\\nope") || name.starts_with("//nope") || name.contains('|') {'''
+test = "mac_apps::tests::an_absolute_zip_entry_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install refuses a symlink in the zip"
+file = "src/windows_apps.rs"
+from = "    symlink || reparse"
+to = "    symlink && reparse"
+test = "mac_apps::tests::a_zip_symlink_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install refuses an archive over the size cap"
+file = "src/windows_apps.rs"
+from = "        if u64::from(entry.declared) > limits.total || declared_total > limits.total {"
+to = "        if false && (u64::from(entry.declared) > limits.total || declared_total > limits.total) {"
+test = "mac_apps::tests::an_archive_over_the_size_cap_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install refuses an archive with too many entries"
+file = "src/windows_apps.rs"
+from = "    if total as usize > limit {"
+to = "    if total as usize > limit && false {"
+test = "mac_apps::tests::an_archive_over_the_entry_cap_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install takes a zip whose checksum does not match"
+file = "src/windows_apps.rs"
+from = "    if av_core::canon::sha256(bytes) != expected {"
+to = "    if av_core::canon::sha256(bytes) != expected && false {"
+test = "mac_apps::tests::a_download_is_installed_only_if_its_checksum_is_listed_for_it"
+target = "windows"
+
+[[mutation]]
+name = "windows install reads another file's line in SHA256SUMS"
+file = "src/windows_apps.rs"
+from = "        if file.strip_prefix('*').unwrap_or(file) != name {"
+to = "        if !file.ends_with(name) {"
+test = "mac_apps::tests::sha256sums_gives_the_digest_of_exactly_that_file"
+target = "windows"
+
+[[mutation]]
+name = "windows install takes a zip listed twice in SHA256SUMS"
+file = "src/windows_apps.rs"
+from = "        if found.is_some() || !plain {"
+to = "        if !plain {"
+test = "mac_apps::tests::sha256sums_gives_the_digest_of_exactly_that_file"
+target = "windows"
+
+[[mutation]]
+name = "windows install takes a companion of another version"
+file = "src/windows_apps.rs"
+from = "            if !version_matches(&found, VERSION) {"
+to = "            if !version_matches(&found, VERSION) && false {"
+test = "mac_apps::tests::a_version_mismatch_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install takes a browser of another version"
+file = "src/windows_apps.rs"
+from = "            if got != VERSION {"
+to = "            if got != VERSION && false {"
+test = "mac_apps::tests::a_browser_release_json_must_name_this_version"
+target = "windows"
+
+[[mutation]]
+name = "windows install accepts a browser file outside its folder"
+file = "src/windows_apps.rs"
+from = "        Kind::Browser => under_browser(name),"
+to = "        Kind::Browser => true,"
+test = "mac_apps::tests::a_browser_archive_must_keep_the_iolite_browser_layout"
+target = "windows"
+
+[[mutation]]
+name = "windows install accepts a zip entry listed twice"
+file = "src/windows_apps.rs"
+from = "        if !seen.insert(normalized) {"
+to = "        if false && !seen.insert(normalized) {"
+test = "mac_apps::tests::a_zip_entry_listed_twice_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install trusts a local header name that disagrees"
+file = "src/windows_apps.rs"
+from = "        if local != entry.name {"
+to = "        if local != entry.name && false {"
+test = "mac_apps::tests::a_local_header_name_cannot_disagree"
+target = "windows"
+
+[[mutation]]
+name = "windows install accepts a corrupt archive entry"
+file = "src/windows_apps.rs"
+from = "        if crc32(&decoded) != entry.crc {"
+to = "        if crc32(&decoded) != entry.crc && false {"
+test = "mac_apps::tests::a_corrupt_archive_entry_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "windows install ignores a failed provenance check"
+file = "src/windows_apps.rs"
+from = '''        Some(false) => {
+            return Err(fail_next(
+                format!("gh attestation verify failed for {name}: refusing to install"),
+                Exit::Failure,
+                "gh auth status   (the check needs gh signed in)",
+            ));
+        }'''
+to = '''        Some(false) => {
+            let _ = fail_next(
+                format!("gh attestation verify failed for {name}: refusing to install"),
+                Exit::Failure,
+                "gh auth status   (the check needs gh signed in)",
+            );
+        }'''
+test = "mac_apps::tests::a_version_mismatch_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "a failed windows swap loses the installed app"
+file = "src/windows_apps.rs"
+from = "if let Err(restore) = fs::rename(&old, dest) {"
+to = 'if let Err(restore) = Err::<(), _>(std::io::Error::other("injected failure")) {'
+test = "mac_apps::tests::a_failed_swap_puts_the_installed_copy_back"
+target = "windows"
+
+[[mutation]]
+name = "windows install follows the LOCALAPPDATA environment variable"
+file = "src/windows_apps.rs"
+from = "[Environment]::GetFolderPath('LocalApplicationData')"
+to = "[Environment]::GetEnvironmentVariable('LOCALAPPDATA')"
+test = "mac_apps::tests::the_install_directory_comes_from_the_known_folder_not_the_environment"
+target = "windows"
+
+[[mutation]]
+name = "windows install writes through a junction"
+file = "src/windows_apps.rs"
+from = "fs::symlink_metadata(path).is_ok_and(|meta| av_store::platform::is_link(&meta))"
+to = "fs::symlink_metadata(path).is_ok_and(|meta| av_store::platform::is_link(&meta) && false)"
+test = "mac_apps::tests::a_junction_is_refused_as_an_install_directory"
+target = "windows"
+
+[[mutation]]
+name = "windows browser upgrade replaces an open browser"
+file = "src/windows_apps.rs"
+from = "    if running(p, dest)? {"
+to = "    if running(p, dest)? && false {"
+test = "mac_apps::tests::an_open_browser_is_not_replaced"
+target = "windows"
+
+[[mutation]]
+name = "windows companion upgrade leaves the running copy open"
+file = "src/windows_apps.rs"
+from = '''        say(&format!("  quitting the running {}", p.what));
+        if !stop_running(p, dest) {'''
+to = '''        say(&format!("  quitting the running {}", p.what));
+        if false && !stop_running(p, dest) {'''
+test = "mac_apps::tests::a_running_companion_is_closed_and_reopened"
+target = "windows"
+
+[[mutation]]
+name = "windows companion upgrade does not open the replaced copy"
+file = "src/windows_apps.rs"
+from = "        (!no_open || was_running) && spawn_detached(&launch_path(p, dest), open_args).is_ok();"
+to = "        (!no_open && was_running) && spawn_detached(&launch_path(p, dest), open_args).is_ok();"
+test = "mac_apps::tests::a_running_companion_is_closed_and_reopened"
+target = "windows"
+
+[[mutation]]
+name = "windows install runs on a 32-bit build"
+file = "src/windows_apps.rs"
+from = '    if cfg!(target_arch = "x86_64") {'
+to = '    if !cfg!(target_arch = "x86_64") {'
+test = "mac_apps::tests::this_build_is_accepted_on_64_bit_windows"
+target = "windows"
+
+[[mutation]]
+name = "windows companion archive allows unrelated payloads"
+file = "src/windows_apps.rs"
+from = "        Kind::Companion => name == payload_name(kind),"
+to = "        Kind::Companion => true,"
+test = "mac_apps::tests::a_companion_archive_contains_only_the_executable"
+target = "windows"
+
+[[mutation]]
+name = "windows archive allows trailing dots or spaces"
+file = "src/windows_apps.rs"
+from = """part.ends_with(['.', ' '])"""
+to = "false"
+test = "mac_apps::tests::windows_archive_names_cannot_alias_paths_or_devices"
+target = "windows"
+
+[[mutation]]
+name = "windows archive allows device names"
+file = "src/windows_apps.rs"
+from = "        if reserved {"
+to = "        if reserved && false {"
+test = "mac_apps::tests::windows_archive_names_cannot_alias_paths_or_devices"
+target = "windows"
+
+[[mutation]]
+name = "windows upgrade replaces an app whose installed version is unknown"
+file = "src/windows_apps.rs"
+from = "    if upgrade && previous.and_then(|v| cmp_versions(v, VERSION)).is_none() {"
+to = "    if false && upgrade && previous.and_then(|v| cmp_versions(v, VERSION)).is_none() {"
+test = "mac_apps::tests::upgrade_requires_a_readable_installed_version"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts an encrypted central entry"
+file = "src/windows_apps.rs"
+from = '''if flags & 0x0001 != 0 {
+            return Err(fail("refusing an encrypted archive"));'''
+to = '''if flags & 0x0001 != 0 && false {
+            return Err(fail("refusing an encrypted archive"));'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts an encrypted local entry"
+file = "src/windows_apps.rs"
+from = '''if flags & 0x0001 != 0 {
+        return Err(fail('''
+to = '''if flags & 0x0001 != 0 && false {
+        return Err(fail('''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts a split archive disk number"
+file = "src/windows_apps.rs"
+from = '''read_u16(data, eocd + 4).unwrap_or(0xffff) != 0'''
+to = '''false'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts a split central-directory disk number"
+file = "src/windows_apps.rs"
+from = '''read_u16(data, eocd + 6).unwrap_or(0xffff) != 0'''
+to = '''false'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts split entry counts"
+file = "src/windows_apps.rs"
+from = '''if disk_entries != total {'''
+to = '''if disk_entries != total && false {'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts ZIP64 sentinel values"
+file = "src/windows_apps.rs"
+from = '''if total == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {'''
+to = '''if false && (total == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff) {'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts invalid UTF-8 in a central entry name"
+file = "src/windows_apps.rs"
+from = '''String::from_utf8(name_bytes.to_vec())
+            .map_err(|_| fail("refusing a zip entry whose name is not UTF-8"))?'''
+to = '''String::from_utf8_lossy(name_bytes).into_owned()'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts invalid UTF-8 in a local entry name"
+file = "src/windows_apps.rs"
+from = '''std::str::from_utf8(name_bytes)
+        .map_err(|_| fail("refusing a zip entry whose name is not UTF-8"))?'''
+to = '''std::str::from_utf8(name_bytes).unwrap_or("bad name")'''
+test = "mac_apps::tests::rejects_unsupported_zip_headers"
+target = "windows"
+
+[[mutation]]
+name = "windows archive starts writing before refusing an unknown compression method"
+file = "src/windows_apps.rs"
+from = '''if entry.method != 0 && entry.method != 8 {'''
+to = '''if false && entry.method != 0 && entry.method != 8 {'''
+test = "mac_apps::tests::rejects_unknown_compression_before_writing_any_files"
+target = "windows"
+
+[[mutation]]
+name = "windows archive inflates beyond the decoded byte cap"
+file = "src/windows_apps.rs"
+from = '''.take(allowed + 1)'''
+to = '''.take(allowed | u64::MAX)'''
+test = "mac_apps::tests::deflate_output_is_bounded_and_matches_the_declared_size"
+target = "windows"
+
+[[mutation]]
+name = "windows archive accepts a mismatched deflate length"
+file = "src/windows_apps.rs"
+from = '''if decoded.len() as u64 != declared {'''
+to = '''if decoded.len() as u64 != declared && false {'''
+test = "mac_apps::tests::deflate_output_is_bounded_and_matches_the_declared_size"
+target = "windows"
+
+[[mutation]]
+name = "windows curl reads the user configuration"
+file = "src/windows_apps.rs"
+from = '''        "-q",
+'''
+to = ''''''
+test = "mac_apps::tests::curl_ignores_configuration_and_uses_https_for_downloads_and_redirects"
+target = "windows"
+
+[[mutation]]
+name = "windows curl allows non-HTTPS downloads"
+file = "src/windows_apps.rs"
+from = '''        "--proto",
+            "=https",
+'''
+to = ''''''
+test = "mac_apps::tests::curl_ignores_configuration_and_uses_https_for_downloads_and_redirects"
+target = "windows"
+
+[[mutation]]
+name = "windows curl allows non-HTTPS redirects"
+file = "src/windows_apps.rs"
+from = '''        "--proto-redir",
+            "=https",
+'''
+to = ''''''
+test = "mac_apps::tests::curl_ignores_configuration_and_uses_https_for_downloads_and_redirects"
+target = "windows"
+
+[[mutation]]
+name = "windows curl permits TLS below 1.2"
+file = "src/windows_apps.rs"
+from = '''        "--tlsv1.2",
+'''
+to = ''''''
+test = "mac_apps::tests::curl_ignores_configuration_and_uses_https_for_downloads_and_redirects"
+target = "windows"
+
+[[mutation]]
+name = "windows process matching uses only the image filename"
+file = "src/windows_apps.rs"
+from = '''$exe.Equals($path, [StringComparison]::OrdinalIgnoreCase)'''
+to = '''[IO.Path]::GetFileName($exe).Equals([IO.Path]::GetFileName($path), [StringComparison]::OrdinalIgnoreCase)'''
+test = "mac_apps::tests::processes_match_the_full_image_path"
+target = "windows"
+
+[[mutation]]
+name = "windows app launch passes the parents private environment"
+file = "src/windows_apps.rs"
+from = '''        .env_clear()
+'''
+to = ''''''
+test = "mac_apps::tests::launched_apps_do_not_inherit_private_environment_variables"
+target = "windows"
+
+[[mutation]]
+name = "windows taskkill skips the PID image path recheck"
+file = "src/windows_apps.rs"
+from = '''if !matching_pids(path, tree, Some(pid)).is_ok_and(|pids| pids.contains(&pid)) {'''
+to = '''if false && !matching_pids(path, tree, Some(pid)).is_ok_and(|pids| pids.contains(&pid)) {'''
+test = "mac_apps::tests::processes_match_the_full_image_path"
+target = "windows"
+
+[[mutation]]
+name = "windows process listing follows a reparse point"
+file = "src/windows_apps.rs"
+from = "if path.ancestors().any(is_reparse) {"
+to = "if path.ancestors().any(is_reparse) && false {"
+test = "mac_apps::tests::a_junction_is_refused_as_an_install_directory"
+target = "windows"
+
+[[mutation]]
+name = "windows tree matching accepts canonical paths outside Programs"
+file = "src/windows_apps.rs"
+from = "candidate != root && candidate.starts_with(root)"
+to = "candidate != root"
+test = "mac_apps::tests::canonical_process_trees_stay_under_programs"
+target = "windows"

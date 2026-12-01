@@ -97,6 +97,65 @@ If Windows holds a binary open, close the installed CLI and retry from the
 extracted release. If setup reports rollback failed, keep the recovery
 directory named in the error for an administrator to inspect.
 
+## Install the companion and ioLite Browser
+
+`agent-vault companion install` and `agent-vault browser install` install the
+apps from this CLI's own release. `upgrade` replaces a copy whose installed
+version is older than this CLI. `open`
+starts the installed app. The command names and flags are the same as on
+macOS, including `--no-open`. These commands are for 64-bit Windows. Linux
+still refuses them.
+
+Both apps install for the current user, with no administrator prompt:
+
+| App | Location |
+| --- | --- |
+| Companion | `%LOCALAPPDATA%\Programs\agent-vault companion\agent-vault-companion.exe` |
+| ioLite Browser | `%LOCALAPPDATA%\Programs\ioLite Browser\` |
+
+The CLI resolves LocalAppData through the known-folder API. Setting
+`LOCALAPPDATA` in the process environment does not redirect the install.
+
+The download is `agent-vault-companion-<version>-windows-x64.zip` or
+`iolite-browser-<version>-windows-x64.zip` from
+`https://github.com/CrimsonWorks-Inc/agent-vault/releases/download/v<version>/`,
+plus that release's `SHA256SUMS`. `<version>` is this CLI's version. The
+install is refused unless `SHA256SUMS` lists that exact file name once, with
+a matching digest. When `gh` is on `PATH`, the CLI also runs
+`gh attestation verify <file> --repo CrimsonWorks-Inc/agent-vault` and
+refuses a failed check.
+
+The ZIP is extracted into a new directory beside the destination, then moved
+into place with a rename. If that move fails, the previous copy is put back.
+An entry is refused when its name is absolute, contains `..`, is a drive or
+UNC path, is a symlink or reparse point, or lands outside the app's layout.
+The archive's total size and entry count are capped. The companion ZIP has
+`agent-vault-companion.exe` at its root, and that file's version must be this
+CLI's version. The browser ZIP has one top-level `ioLite Browser` folder
+containing `ioLite Browser.exe` and `release.json`, whose
+`agentVaultRelease` must be this CLI's version.
+
+`companion upgrade` closes a running companion and opens it again.
+`browser upgrade` does not close ioLite Browser. Quit it first, then run the
+command again. `open` starts the app in its own process, without the CLI's
+console. `--no-open` installs without starting the app. A companion that was
+already running is still opened after an upgrade, so the tray icon comes back.
+
+The companion and browser ZIPs are unsigned. SmartScreen may warn the first
+time Windows opens them, because they have no Authenticode signature.
+Authenticode signing is planned separately. The SHA256SUMS digest and the
+build provenance are the check that the file is the one this release
+published.
+
+### Per-user install limits
+
+Any software running as your Windows user, including an agent, can write to
+these install folders and replace the apps directly. The checksum and
+available build provenance protect against a tampered download. Treat these
+apps as user-writable when running agents or other software under the same
+account. A possible future system-wide install under Program Files could
+require administrator access to replace the apps.
+
 ## Windows 11 checklist
 
 1. Install as above and close the elevated shell. `Get-Service agent-vault`

@@ -27,6 +27,9 @@ base64.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true }
 url.workspace = true
+# Windows companion and browser installs unpack the release ZIPs. The
+# deflate backend is the pure-Rust one the daemon already uses.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 assert_cmd.workspace = true

@@ -261,6 +261,10 @@ pub enum Command {
     },
     /// ioLite Browser, the macOS app from this CLI's release. New in the
     /// port; no JS source.
+    #[cfg_attr(
+        windows,
+        command(about = "ioLite Browser for Windows, from this CLI's release")
+    )]
     Browser {
         /// The `browser` subcommand.
         #[command(subcommand)]
@@ -1088,6 +1092,10 @@ pub enum CompanionCommand {
     /// derives after Touch ID, read from stdin (fresh presence).
     EnableUnlock,
     /// Install the macOS app from this CLI's release, checked, and open it.
+    #[cfg_attr(
+        windows,
+        command(about = "Install and open the Windows companion from this CLI's release")
+    )]
     Install(CompanionInstallArgs),
     /// Replace an installed app with this CLI's release, and reopen it.
     Upgrade(CompanionInstallArgs),
