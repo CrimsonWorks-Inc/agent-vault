@@ -143,6 +143,14 @@ impl Jars {
             jar.retain(|h| !same(h));
             return Some(format!("{name}={rest}"));
         }
+        // A CSRF token is not a credential: it is worthless without the
+        // session cookie. Pages read it, from the cookie or from their own
+        // HTML, and send it back; held, the page sees a custody token where
+        // its token should be, and an app can stall (Instagram does).
+        if is_csrf_cookie(name) {
+            jar.retain(|h| !same(h));
+            return Some(line.to_string());
+        }
         if value.len() < MIN_CUSTODY_LEN {
             return Some(line.to_string());
         }
@@ -207,6 +215,13 @@ impl Jars {
                 .map(|h| (sid.as_str(), h))
         })
     }
+}
+
+/// Whether a cookie's name says it carries a CSRF token (`csrftoken`,
+/// `XSRF-TOKEN`, `_csrf`, …), which custody leaves to the browser.
+fn is_csrf_cookie(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("csrf") || name.contains("xsrf")
 }
 
 /// The cookies in one `Set-Cookie` value. A value should hold one, but a
@@ -1180,6 +1195,53 @@ mod unit {
                 "steal=0123456789abcdef0123; Domain=evil.example"
             ),
             None
+        );
+        assert_eq!(j.held("s"), 0);
+    }
+
+    #[test]
+    fn a_csrf_cookie_goes_to_the_browser_as_it_is() {
+        let mut j = Jars::default();
+        for line in [
+            "csrftoken=0123456789abcdef0123456789abcdef; Domain=.h.test; Path=/; Secure",
+            "XSRF-TOKEN=0123456789abcdef0123456789abcdef; Path=/",
+            "_csrf=0123456789abcdef0123456789abcdef; Path=/; HttpOnly",
+        ] {
+            assert_eq!(
+                j.take_custody("s", "www.h.test", "/", line).as_deref(),
+                Some(line),
+                "a CSRF token is not a credential"
+            );
+        }
+        assert_eq!(j.held("s"), 0);
+        let session = j
+            .take_custody(
+                "s",
+                "www.h.test",
+                "/",
+                "sessionid=0123456789abcdef0123; Path=/",
+            )
+            .unwrap();
+        assert!(session.starts_with("sessionid=avc1."), "{session}");
+        assert_eq!(j.held("s"), 1, "the session cookie is still held");
+    }
+
+    #[test]
+    fn a_csrf_cookie_held_before_is_let_go_when_the_site_sets_it_again() {
+        let mut j = Jars::default();
+        // As a jar from before this rule may hold it.
+        j.by_session.entry("s".into()).or_default().push(Held {
+            token: mint_token(),
+            name: "csrftoken".into(),
+            value: SecretString::from("0123456789abcdef0123456789abcdef".to_string()),
+            domain: "h.test".into(),
+            host_only: false,
+            path: "/".into(),
+        });
+        let line = "csrftoken=fedcba9876543210fedcba9876543210; Domain=.h.test; Path=/";
+        assert_eq!(
+            j.take_custody("s", "www.h.test", "/", line).as_deref(),
+            Some(line)
         );
         assert_eq!(j.held("s"), 0);
     }
