@@ -94,8 +94,9 @@ impl Body {
 }
 
 /// One upstream answer. Header names are lower-cased; repeats are joined
-/// with `, ` as Node's `res.headers` does (`set-cookie` likewise; the
-/// pipeline drops it).
+/// with `, ` as Node's `res.headers` does, except `set-cookie`: one entry per
+/// line, as Node's array. The API gateway drops it; ioLite Browser's cookie
+/// custody reads one cookie per line.
 pub struct UpstreamResponse {
     /// Status.
     pub status: u16,

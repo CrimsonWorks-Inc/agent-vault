@@ -408,6 +408,62 @@ async fn a_probe_pin_mismatch_is_answered_as_one() {
     assert_eq!(e.extra.rule.as_deref(), Some("spki_pin"));
 }
 
+/// ioLite Browser: each `Set-Cookie` line of an answer stays its own entry,
+/// as Node's `res.headers['set-cookie']` is an array, so cookie custody sees
+/// one cookie per line. Joined with `, `, a short first cookie carried the
+/// rest of the line, a session cookie with it, to the browser as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn pinned_request_keeps_each_set_cookie_line_apart() {
+    const SESSION: &str = "test-session-cookie-abcdef0123456789";
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((mut tcp, _)) = l.accept().await {
+            let mut seen = Vec::new();
+            let mut buf = vec![0u8; 4096];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                match tcp.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nSet-Cookie: ds_user_id=12345678901; Path=/\r\nX-Dup: a\r\n\
+                 Set-Cookie: sessionid={SESSION}; Expires=Wed, 01 Dec 2027 10:00:00 GMT; HttpOnly\r\n\
+                 X-Dup: b\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"
+            );
+            let _ = tcp.write_all(answer.as_bytes()).await;
+            let _ = tcp.flush().await;
+        }
+    });
+    let r = pinned_request(req(
+        format!("http://127.0.0.1:{port}/x"),
+        vec![],
+        Pins::None,
+    ))
+    .await
+    .expect("sent");
+    assert_eq!(r.status, 200);
+    let cookies: Vec<&str> = r
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "set-cookie")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(
+        cookies,
+        vec![
+            "ds_user_id=12345678901; Path=/".to_string(),
+            format!("sessionid={SESSION}; Expires=Wed, 01 Dec 2027 10:00:00 GMT; HttpOnly"),
+        ]
+    );
+    assert_eq!(
+        r.header("x-dup"),
+        Some("a, b"),
+        "every other repeat is still joined, as Node does"
+    );
+}
+
 /// 'a repeated header reaches pinnedRequest as a list and the request is
 /// refused': each line of a repeated header is written as its own line.
 #[tokio::test(flavor = "multi_thread")]

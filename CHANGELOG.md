@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: a session cookie could reach ioLite Browser as it was.** The
+  upstream client joined a response's `Set-Cookie` lines into one with
+  `, `, and cookie custody read that line as a single cookie. When the first
+  cookie's value was too short to hold (16 characters), the whole line went
+  to the browser unchanged, along with the real session cookie in it, where
+  anything on the DevTools port could read it. The browser also dropped that
+  cookie, so the login didn't stick. Instagram's login answer does exactly
+  this (`ds_user_id`, then `sessionid`). Each line now stays its own, as in
+  Node. Custody also splits a value a server folded itself, at a comma
+  followed by `name=`, so a date's comma never splits it.
+
 ## 0.9.0
 
 - **Windows x64 support.** The release includes the CLI, the daemon as a

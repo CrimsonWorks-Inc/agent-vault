@@ -3649,8 +3649,11 @@ impl Pipeline {
                 if let Some(sid) = &browser_sid {
                     for (n, v) in &up_headers {
                         if n.eq_ignore_ascii_case("set-cookie") {
-                            if let Some(line) = core.pl.jars.take_custody(sid, &browser_host, &decision_path, v) {
-                                custody.push(line);
+                            // One cookie at a time, even from a folded line.
+                            for one in crate::browser::split_set_cookie(v) {
+                                if let Some(line) = core.pl.jars.take_custody(sid, &browser_host, &decision_path, one) {
+                                    custody.push(line);
+                                }
                             }
                         }
                     }
