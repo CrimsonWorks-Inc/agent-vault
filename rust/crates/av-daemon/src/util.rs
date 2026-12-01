@@ -528,10 +528,27 @@ const NODE_SINGLE: [&str; 18] = [
 /// [`NODE_SINGLE`] dropped, `cookie` repeats joined with `; ` and every other
 /// repeat with `, `.
 pub fn node_headers(h: &hyper::HeaderMap) -> Vec<(String, String)> {
+    node_headers_with(h, false)
+}
+
+/// [`node_headers`] for an answer from upstream. As in Node, whose
+/// `res.headers['set-cookie']` is an array, each `Set-Cookie` line stays its
+/// own entry: ioLite Browser's cookie custody reads one cookie per line.
+/// Joined with `, `, a short first cookie carried the rest of the line, a
+/// session cookie with it, to the browser as it was.
+pub fn node_response_headers(h: &hyper::HeaderMap) -> Vec<(String, String)> {
+    node_headers_with(h, true)
+}
+
+fn node_headers_with(h: &hyper::HeaderMap, set_cookie_apart: bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (name, value) in h.iter() {
         let n = name.as_str().to_string();
         let v = latin1_string(value.as_bytes());
+        if set_cookie_apart && n == "set-cookie" {
+            out.push((n, v));
+            continue;
+        }
         match out.iter_mut().find(|(k, _)| *k == n) {
             None => out.push((n, v)),
             Some(e) => {

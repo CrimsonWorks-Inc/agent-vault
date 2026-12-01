@@ -307,6 +307,49 @@ async fn the_browser_logs_in_with_a_placeholder_and_never_holds_the_session_cook
     );
 }
 
+/// A site's `Set-Cookie` lines joined into one with `, `, as the upstream
+/// client handed them over before it kept them apart (and as a server may
+/// still send them). Instagram's login answer sets a short `ds_user_id` before
+/// `sessionid`: read as one cookie, the short value let the whole line, the
+/// session cookie in it, through to the browser as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn hardening_set_cookie_lines_joined_into_one_are_each_taken_into_custody() {
+    let b = browser().await;
+    b.w.up.answer(Box::new(|_: &UpstreamRequest| {
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: vec![(
+                "set-cookie".into(),
+                format!(
+                    "ds_user_id=12345678901; Domain=.example.test; Path=/; Secure; SameSite=None, \
+                     sessionid={SESSION}; Domain=.example.test; Expires=Wed, 01 Dec 2027 10:00:00 GMT; Path=/; Secure; HttpOnly; SameSite=None"
+                ),
+            )],
+            body: Body::Full(Vec::new()),
+        })
+    }));
+    let form = format!("login=me&password={}", b.placeholder);
+    let a = through(&b, HOST, post_form("/session", &form))
+        .await
+        .unwrap();
+    assert_eq!(a.status, 200, "{}", a.body);
+    let cookies = a.all("set-cookie");
+    assert_eq!(cookies.len(), 2, "one line per cookie: {cookies:?}");
+    assert_eq!(
+        cookies[0], "ds_user_id=12345678901; Domain=.example.test; Path=/; Secure; SameSite=None",
+        "a value too short to be a credential passes as it is"
+    );
+    assert!(cookies[1].starts_with("sessionid=avc1."), "{cookies:?}");
+    assert!(
+        cookies[1].ends_with(
+            "; Domain=.example.test; Expires=Wed, 01 Dec 2027 10:00:00 GMT; Path=/; Secure; HttpOnly; SameSite=None"
+        ),
+        "the comma in Expires does not start a cookie: {cookies:?}"
+    );
+    let everything = format!("{:?}{}", a.headers, a.body);
+    assert!(!everything.contains(SESSION), "{everything}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn hardening_a_placeholder_anywhere_but_its_site_is_refused_through_the_browser_too() {
     let b = browser().await;

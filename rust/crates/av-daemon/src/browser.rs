@@ -209,6 +209,29 @@ impl Jars {
     }
 }
 
+/// The cookies in one `Set-Cookie` value. A value should hold one, but a
+/// server, or anything between it and the vault, may have folded several
+/// into one with `, `. Read as one cookie, a short first value would let the
+/// rest of the line, a session cookie with it, reach the browser as it was.
+/// A comma starts a cookie only where `name=` follows it, so the comma in
+/// `Expires=Wed, 01 Dec 2027 …` does not.
+pub fn split_set_cookie(value: &str) -> Vec<&str> {
+    let is_tchar = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, _) in value.match_indices(',') {
+        let rest = value[i + 1..].trim_start();
+        let name = rest.find(|c: char| !is_tchar(c)).unwrap_or(rest.len());
+        if name > 0 && rest[name..].starts_with('=') {
+            out.push(value[start..i].trim());
+            start = value.len() - rest.len();
+        }
+    }
+    out.push(value[start..].trim());
+    out.retain(|c| !c.is_empty());
+    out
+}
+
 /// Every well-formed custody token in `text`.
 fn tokens_in(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices(CUSTODY_PREFIX).filter_map(|(i, _)| {
@@ -1032,6 +1055,27 @@ async fn refuse(stream: &mut TcpStream, status: u16, why: &str) -> io::Result<()
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn a_folded_set_cookie_value_splits_only_where_a_cookie_starts() {
+        assert_eq!(split_set_cookie("a=1; Path=/"), vec!["a=1; Path=/"]);
+        assert_eq!(
+            split_set_cookie("a=1; Expires=Wed, 01 Dec 2027 10:00:00 GMT; Path=/"),
+            vec!["a=1; Expires=Wed, 01 Dec 2027 10:00:00 GMT; Path=/"],
+            "the comma in a date is not a cookie's start"
+        );
+        assert_eq!(
+            split_set_cookie(
+                "ds_user_id=1; Path=/; Secure, sessionid=s; Expires=Wed, 01-Dec-2027 10:00:00 GMT; HttpOnly,c=3"
+            ),
+            vec![
+                "ds_user_id=1; Path=/; Secure",
+                "sessionid=s; Expires=Wed, 01-Dec-2027 10:00:00 GMT; HttpOnly",
+                "c=3"
+            ]
+        );
+        assert_eq!(split_set_cookie(""), Vec::<&str>::new());
+    }
 
     #[test]
     fn a_session_cookie_is_kept_and_only_its_host_gets_it_back() {

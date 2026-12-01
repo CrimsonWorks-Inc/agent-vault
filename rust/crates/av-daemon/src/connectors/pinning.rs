@@ -665,7 +665,7 @@ where
         .map_err(|_| UpstreamError::new("", "upstream timeout"))?
         .map_err(|e| UpstreamError::new("ECONNRESET", format!("socket hang up: {e}")))?;
     let status = res.status().as_u16();
-    let headers = crate::util::node_headers(res.headers());
+    let headers = crate::util::node_response_headers(res.headers());
     let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>(16);
     let mut body = res.into_body();
     tokio::spawn(async move {
