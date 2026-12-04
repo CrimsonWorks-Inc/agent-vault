@@ -1280,6 +1280,15 @@ impl Daemon {
             )),
             "POST /v1/notify/test" => Ok((200, self.notifier.test().await?)),
 
+            // The 1Password source (server/sources.rs). No JS source.
+            "GET /v1/sources" => Ok((200, Box::pin(self.sources_list()).await?)),
+            "POST /v1/sources" => {
+                let presence = field(&input, "presence")?.cloned();
+                Ok((200, Box::pin(self.sources_add(input, op, presence)).await?))
+            }
+            "POST /v1/sources/remove" => Ok((200, Box::pin(self.sources_remove()).await?)),
+            "POST /v1/sources/sync" => Ok((200, Box::pin(self.sources_sync("now")).await?)),
+
             _ => Ok((404, json!({"code": "AV_NOT_FOUND", "detail": format!("no control route {route}")}))),
         }
     }

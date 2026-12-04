@@ -425,6 +425,72 @@ can replace CA trust for a self-signed upstream, but hostname and certificate
 validity still apply; a non-leaf pin never replaces CA verification. Malformed
 pins or a mismatch fail closed before sending the credential (`AV_PIN_MISMATCH`).
 
+### Keep credentials in step with 1Password
+
+```bash
+agent-vault source add 1password --vault agent-vault   # token read from the terminal; then it syncs
+agent-vault source list                                # the last sync, and what needs you
+agent-vault source sync                                # sync now instead of at the next check
+agent-vault source rm                                  # forget the source; its credentials stay
+```
+
+The daemon can read one 1Password vault and keep credentials in step with it.
+In 1Password, make a vault just for agent-vault and a service account with
+read-only access to that vault alone; 1Password won't give a service account
+your personal vault, so the scope is enforced there. The service-account token
+is read from the terminal or the web UI's Sources page, never argv; it's sealed
+under the vault key like a credential, never returned by any route, left out
+of backups, and added to the scrubber's set.
+
+**Sync.** Adding the source, which needs your passphrase or fingerprint every
+time, is the only step. It syncs at once, then every 15 minutes while the
+vault is unlocked:
+- new items become credentials;
+- an edited key rotates its credential in place, keeping its grants and
+  expiry, retiring the old key after 24 hours and denying held approvals;
+- a credential already here with the same name, kind, host and scheme,
+  holding one key that is the item's own, is taken over. With another key
+  it's left for you: an item never replaces a key you typed in.
+
+What would change where a key goes (a new kind, host or scheme), a name two
+items want, an item with a problem, and an item that's gone are left for you:
+`source list` and the Sources page list them under "needs you". A sync never
+deletes anything. A new credential still needs a session you grant before any
+agent can use it. A sync that changes something is audited as `source.synced`,
+by slug and outcome; the quiet 15-minute checks that change nothing are not.
+`source sync` is open to anything on the control socket, as it does only what
+you already agreed to, so it's throttled to once a minute. `panic` removes the
+source (its token, not its credentials) until you add it again.
+
+**Mapping.** Everything comes from the item's own fields, and its title never
+decides where a key may go. The key is the `credential` field, else
+`password`. The `hostname` field, else the item's website, picks the kind
+(`github.com` is `github`, and so on) or, for anything else, the `http` host
+and scheme. A guessed `https` never overrides an existing credential's scheme.
+The slug comes from the title ("Lab HA" is `lab-ha`) and is fixed once the
+credential exists. An address with a user name or password in it is refused,
+and never shown. A sync reads the item list, then only the items that are new
+or edited since it last read them.
+
+**The `op` binary.** The 1Password CLI must be installed for the whole
+machine, on a drive of this machine (never a share), and the daemon checks
+it before every run. The daemon looks only where 1Password's installers put
+it (Program Files, or `/usr/bin` and `/usr/local/bin`), never on `PATH`, and
+`source add` and the Sources page use the one it finds. When there is none,
+or the one there fails the check, they say why and how to install it on this
+system; or give another path with `--op`. A link is followed only from
+folders the system owns.
+
+| OS | Requirement |
+|---|---|
+| Windows | Owned by Administrators, SYSTEM or TrustedInstaller, with no other account able to write, delete or take over it or any folder above it. A per-user install (such as winget's default) is refused; `winget install AgileBits.1Password.CLI --scope machine` is fine. |
+| macOS, Linux | Owned by root, and neither it nor its folders writable by group or others, such as `/usr/bin/op` from 1Password's package. |
+
+`op` runs as the daemon's service user with a cleared environment: the token
+only in `OP_SERVICE_ACCOUNT_TOKEN`, its config under the vault directory,
+caching and biometric unlock off. Each run has a 30 s timeout and capped
+output, and never holds the vault's lock.
+
 ### Approvals, notifications, and emergency containment
 
 ```bash
@@ -714,6 +780,13 @@ has read every line of this repository. Against that attacker:
   point.
 - **Anything at rest on a stolen, unlocked machine.** Lock the vault, and set a
   passphrase so locking is cryptographic rather than a policy flag.
+- **Whoever can edit your 1Password source's vault.** Anyone who can change
+  items in that vault can, within 15 minutes and without you, add credentials
+  and change the keys of any credential it matches, including ones you added
+  by hand under the same name and host. They can't change where a key goes: a
+  changed host, kind or scheme is reported, not applied, and a new credential
+  is useless to an agent until you grant it a session. Keep that vault's write
+  access as tight as the vault itself.
 
 **Audited, but never by anyone independent of the project.** Four separate
 adversarial reviews — the crypto and storage layer, the request pipeline, the
@@ -781,6 +854,8 @@ Once a vault has a human factor it keeps one. `agent-vault passphrase remove` is
 **The audit log's anchor has two limits.** The head anchor (`vault.db.head`) and the vault's record that it keeps an anchor catch a truncated or deleted log, but both live in the vault directory. Someone who can write there can save a copy of the anchor and later put it back with the log cut to match (a rollback), or delete the stamp along with the anchor so the vault looks older than anchoring; both verify clean. Binding the stamp cryptographically would mean re-wrapping the vault key, and a rollback needs a high-water mark somewhere the attacker cannot write, which the local anchor alone does not provide. Keep an external witness as described above to detect rollback past its checkpoint. Separately, the log and its anchor are not fsynced on every record — that would cost every proxied request several flushes — so a power cut (not a crash; the anchor is replaced by rename) can leave the anchor ahead of the last line, which reads as truncation.
 
 **Storage is SQLite.** One transaction per operation, `secure_delete` on, the audit log in an insert-only table written in the same transaction as the change it records. Revoked and expired sessions are pruned after a retention window (`retention_days`, default 30); the audit log keeps their history.
+
+**A 1Password source adds a child process and outbound traffic.** With a source set up, the daemon runs `op` every 15 minutes, and `op` talks to 1Password. The binary check trusts the machine's administrators: an administrator who replaces `op`, or an `op` with a bug, sees the token and every key it reads. Syncing now is open to anything on the control socket, as it does only what you already chose; the once-a-minute throttle bounds how often an agent can make the daemon call 1Password. The Windows checks were run against real binaries during development; the macOS and Linux ones are covered by unit tests and CI but have not yet been run against a real `op` on those systems. The 15-minute sync keeps its last result in memory, so after a daemon restart `source list` shows it again only once the next sync has run.
 
 **Not implemented at all:** the Postgres, MySQL, MongoDB, SSH and SMTP connectors, mutual TLS and client certificates for network listeners, CONNECT mode, GitHub App token minting, and request-body streaming — a request body over 16 MiB is refused rather than streamed, because a body that cannot be scanned for placeholders cannot be forwarded. The `stream_bodies` policy field exists and intersects correctly; nothing reads it yet.
 

@@ -19,6 +19,7 @@ pub mod request_view;
 pub mod scrub;
 pub mod secret;
 pub mod sites;
+pub mod sources;
 pub mod substitute;
 
 pub use errors::{deny, DenyExtra, ErrorCode, Exit, VaultError};

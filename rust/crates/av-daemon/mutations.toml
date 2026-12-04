@@ -1029,7 +1029,7 @@ to = '''        let cookie = String::new();
 [[mutation]]
 name = 'credential-record writes, tripwire rules and templates go through the UI unsigned'
 file = "src/ui/server.rs"
-from = '''pub const GATED: [&str; 22] = [
+from = '''pub const GATED: [&str; 23] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -1050,7 +1050,7 @@ from = '''pub const GATED: [&str; 22] = [
     "POST tripwires",
     "POST templates",
     "DELETE templates",'''
-to = '''pub const GATED: [&str; 14] = [
+to = '''pub const GATED: [&str; 15] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -1147,7 +1147,7 @@ to = '''        UiErr {
 [[mutation]]
 name = 'removing a pin from the UI needs no signature (C22(4))'
 file = "src/ui/server.rs"
-from = '''pub const GATED: [&str; 22] = [
+from = '''pub const GATED: [&str; 23] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -1170,9 +1170,10 @@ from = '''pub const GATED: [&str; 22] = [
     "DELETE templates",
     "DELETE credentials/pins",
     "POST presence/rotate",
+    "POST sources",
 ];
 '''
-to = '''pub const GATED: [&str; 21] = [
+to = '''pub const GATED: [&str; 22] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -1194,13 +1195,14 @@ to = '''pub const GATED: [&str; 21] = [
     "POST templates",
     "DELETE templates",
     "POST presence/rotate",
+    "POST sources",
 ];
 '''
 
 [[mutation]]
 name = 'the UI treats the daemon-verified pin removal as its own check only'
 file = "src/ui/server.rs"
-from = '''pub const DAEMON_VERIFIED: [&str; 15] = [
+from = '''pub const DAEMON_VERIFIED: [&str; 16] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -1216,9 +1218,10 @@ from = '''pub const DAEMON_VERIFIED: [&str; 15] = [
     "POST templates",
     "DELETE credentials/pins",
     "POST presence/rotate",
+    "POST sources",
 ];
 '''
-to = '''pub const DAEMON_VERIFIED: [&str; 14] = [
+to = '''pub const DAEMON_VERIFIED: [&str; 15] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -1233,6 +1236,7 @@ to = '''pub const DAEMON_VERIFIED: [&str; 14] = [
     "POST tripwires",
     "POST templates",
     "POST presence/rotate",
+    "POST sources",
 ];
 '''
 
@@ -3491,3 +3495,146 @@ from = '''format!("O:{owner}D:P{aces}")'''
 to = '''{ let _ = owner; format!("D:P{aces}") }'''
 test = "the_pipe_security_descriptor_explicitly_names_its_owner"
 target = "windows"
+
+# The 1Password source's op runner (src/onepassword). No JS source: new with
+# 1Password sources (docs/design/1password-source.md).
+
+[[mutation]]
+name = "the daemon's runners never check the op binary"
+file = "src/server/sources.rs"
+from = 'trust: crate::onepassword::trust::check,'
+to = 'trust: |p| Ok(p.to_path_buf()),'
+test = "the_real_trust_check_refuses_the_stand_in"
+
+[[mutation]]
+name = "op inherits the daemon's environment"
+file = "src/onepassword/mod.rs"
+from = 'cmd.args(args).env_clear();'
+to = 'cmd.args(args);'
+test = "the_environment_is_rebuilt_from_nothing"
+
+[[mutation]]
+name = "the service-account token is passed in argv"
+file = "src/onepassword/mod.rs"
+from = 'cmd.env("OP_SERVICE_ACCOUNT_TOKEN", self.token.expose_secret())'
+to = 'cmd.arg(self.token.expose_secret()).env("OP_SERVICE_ACCOUNT_TOKEN", self.token.expose_secret())'
+test = "it_lists_gets_and_looks_up_by_id"
+
+[[mutation]]
+name = "op's stdout is read without a cap"
+file = "src/onepassword/mod.rs"
+from = 'return Err(OpError::TooLarge);'
+to = 'out.extend_from_slice(&chunk[..n]); continue;'
+test = "a_slow_or_noisy_op_is_cut_off"
+
+[[mutation]]
+name = "a vault id that is not an id reaches op's argv"
+file = "src/onepassword/mod.rs"
+from = 'if !valid_id(vault_id) {'
+to = 'if vault_id.is_empty() {'
+test = "arguments_that_are_not_ids_never_reach_op"
+
+[[mutation]]
+name = "op's error text keeps the token"
+file = "src/onepassword/mod.rs"
+from = 'let text = text.replace(token.expose_secret(), "[token]");'
+to = 'let text = text.to_string();'
+test = "a_failure_shows_ops_message_without_the_token"
+
+[[mutation]]
+name = "any account may change the op binary or a folder above it"
+file = "src/onepassword/trust.rs"
+from = '(mask & risky != 0)'
+to = '(mask & risky & 0 != 0)'
+test = "reading_and_running_are_fine_changing_is_not"
+
+[[mutation]]
+name = "the Windows op owner is never checked"
+file = "src/onepassword/trust.rs"
+from = 'if let Some(why) = owner_problem(&owner) {'
+to = 'if let Some(why) = owner_problem(&owner).filter(|_| false) {'
+test = "a_binary_the_owner_built_is_refused"
+target = "windows"
+
+[[mutation]]
+name = "the Unix op owner and mode are never checked"
+file = "src/onepassword/trust.rs"
+from = 'if let Some(why) = mode_problem(m.uid(), m.mode()) {'
+to = 'if let Some(why) = mode_problem(m.uid(), m.mode()).filter(|_| false) {'
+test = "a_binary_the_owner_built_is_refused"
+target = "unix"
+
+[[mutation]]
+name = "an op the trust check refuses is offered as found"
+file = "src/onepassword/install.rs"
+from = '''Err(why) => {
+                refused.get_or_insert(why);
+            }'''
+to = '''Err(_) => return Found::Op(place.clone()),'''
+test = "a_refusal_says_why"
+
+# The 1Password source's routes (src/server/sources.rs).
+
+[[mutation]]
+name = "a 1Password source is added inside a confirmation window, without fresh presence"
+file = "src/server/sources.rs"
+from = 'self.require_fresh("source add", op?.unwrap_or(Value::Null), presence)'
+to = 'self.require_human("source add", op?, presence)'
+test = "a_source_needs_fresh_presence_and_never_shows_its_token"
+
+[[mutation]]
+name = "the 1Password sync loop runs while the vault is locked"
+file = "src/server/sources.rs"
+from = '    !core.vault.locked()'
+to = '    true'
+test = "syncs_are_throttled_and_the_loop_runs_only_when_due_and_unlocked"
+
+[[mutation]]
+name = "the 1Password source can be removed while a sync is recording what it made"
+file = "src/server/sources.rs"
+from = '''if core.src.syncing {
+                    return Err(busy_error());
+                }
+                let removed'''
+to = '''if core.src.syncing && false {
+                    return Err(busy_error());
+                }
+                let removed'''
+test = "the_source_is_not_removed_or_replaced_while_it_syncs"
+
+[[mutation]]
+name = "a sync goes on writing after a panic removed its source"
+file = "src/server/sources.rs"
+from = 'if core.vault.onepassword_source().v()?.map(|s| s.id) != Some(source_id.clone()) {'
+to = 'if core.vault.onepassword_source().v()?.map(|s| s.id) != Some(source_id.clone()) && false {'
+test = "a_panic_while_a_sync_reads_1password_stops_it_writing"
+
+[[mutation]]
+name = "a 1Password item replaces the key of a credential made by hand"
+file = "src/server/sources.rs"
+from = 'Action::Adopt => match holds_key(core, &c.id, &secret) {'
+to = 'Action::Adopt => match holds_key(core, &c.id, &secret).map(|_| true) {'
+test = "a_sync_adds_updates_and_adopts_with_no_human_and_never_moves_or_replaces_a_key"
+
+[[mutation]]
+name = "an item op failed to read once is never read again until edited"
+file = "src/server/sources.rs"
+from = '.filter(|(id, _)| !unread.contains(id))'
+to = '.filter(|(id, _)| !unread.contains(id) || true)'
+test = "an_item_op_failed_to_read_is_read_again_next_time"
+
+[[mutation]]
+name = "an op on a network share is trusted on what its server says"
+file = "src/onepassword/trust.rs"
+from = 'Some(Component::Prefix(p)) => matches!(p.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_)),'
+to = 'Some(Component::Prefix(_)) => true,'
+test = "a_share_is_never_trusted"
+target = "windows"
+
+[[mutation]]
+name = "a link to op in a folder the owner can change is followed"
+file = "src/onepassword/trust.rs"
+from = 'if path != real {'
+to = 'if path != real && false {'
+test = "a_link_the_owner_could_repoint_is_refused"
+target = "unix"

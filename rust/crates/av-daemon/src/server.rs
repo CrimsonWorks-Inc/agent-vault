@@ -991,6 +991,9 @@ impl Daemon {
             })
             .await
             .ok();
+        // A 1Password source set to sync on its own (server/sources.rs).
+        let daemon = self.clone();
+        self.spawn_loop(async move { daemon.source_sync_loop().await });
         Ok(())
     }
 
@@ -1215,6 +1218,8 @@ impl Daemon {
             "POST /v1/backup/export" => of("backup.export", input),
             "POST /v1/backup/restore" => of("backup.restore", input),
             "POST /v1/notify" => of("notify.set", input),
+            // The service-account token (`value`) is bound by its digest.
+            "POST /v1/sources" => of("source.add", input),
             _ => Ok(None),
         }
     }
@@ -2635,3 +2640,7 @@ fn js_json_error(e: &serde_json::Error, body: &[u8]) -> String {
 }
 
 mod routes;
+mod sources;
+#[cfg(test)]
+pub(crate) use sources::sources_sync_due;
+pub use sources::SourceState;

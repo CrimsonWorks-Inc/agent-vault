@@ -37,6 +37,7 @@ mod mutants_ui;
 mod notify_slots;
 mod presence;
 mod read_ahead_edges;
+mod sources;
 mod ui;
 mod waiting;
 

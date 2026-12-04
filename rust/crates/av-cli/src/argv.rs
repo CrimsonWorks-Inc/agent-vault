@@ -84,6 +84,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "rename-folder",
         ],
     ),
+    ("source", &["add", "list", "sync", "rm"]),
     ("session", &["create", "list", "revoke", "narrow", "show"]),
     ("ph", &["next", "check", "pattern"]),
     ("audit", &["tail", "verify", "export", "witness"]),
@@ -141,6 +142,8 @@ const SECRET_FLAGS: &[&str] = &[
     "webhook_url",
     "recovery-passphrase",
     "recovery_passphrase",
+    // New with 1Password sources: the service-account token.
+    "token",
 ];
 
 /// Flags `booleanFlag` refuses a value for, keyed by the command words.
@@ -462,7 +465,8 @@ fn positional_budget(path: &[&str]) -> usize {
         | ["listen", "rm"]
         | ["docs"]
         | ["mcp", "install"]
-        | ["companion", "enroll"] => 1,
+        | ["companion", "enroll"]
+        | ["source", "add"] => 1,
         _ => 0,
     }
 }
@@ -476,6 +480,7 @@ fn resolve(positionals: &[String]) -> Result<(Vec<&'static str>, Vec<String>), C
             if let Some(sub) = subs.iter().find(|s| **s == second.as_str()) {
                 let path = match first.as_str() {
                     "cred" => vec!["cred", *sub],
+                    "source" => vec!["source", *sub],
                     "session" => vec!["session", *sub],
                     "ph" => vec!["ph", *sub],
                     "audit" => vec!["audit", *sub],

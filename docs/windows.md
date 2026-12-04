@@ -156,6 +156,32 @@ apps as user-writable when running agents or other software under the same
 account. A possible future system-wide install under Program Files could
 require administrator access to replace the apps.
 
+## The 1Password CLI for a source
+
+A 1Password source runs `op.exe` as `NT SERVICE\agent-vault`. Before every
+run the daemon checks the file and every folder above it, up to the drive
+root: the owner must be Administrators, SYSTEM or TrustedInstaller, and no
+other account may write, delete, take ownership of or change the DACL of any
+of them. It refuses rather than warns.
+
+winget's default per-user install (under `%LOCALAPPDATA%\Microsoft\WinGet`)
+is owned by your account, so it is refused. Install `op` for the machine from
+an elevated PowerShell instead:
+
+```powershell
+winget install AgileBits.1Password.CLI --scope machine
+```
+
+winget puts it under `%ProgramFiles%\WinGet\Packages` with a link in
+`%ProgramFiles%\WinGet\Links`; the daemon follows the link to the real file.
+The daemon looks there and in `%ProgramFiles%\1Password CLI` (never on
+`PATH`). `agent-vault source add 1password --vault <name>` and the Sources
+page use the `op` it finds, or, when there is none, show the command above.
+You can also give the path with `--op`; a path on a network share is
+refused. `op`'s own settings live in
+`%ProgramData%\agent-vault\vault\onepassword`, which only the service can
+write.
+
 ## Windows 11 checklist
 
 1. Install as above and close the elevated shell. `Get-Service agent-vault`

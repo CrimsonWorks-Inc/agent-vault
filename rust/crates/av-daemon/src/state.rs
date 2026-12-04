@@ -40,6 +40,8 @@ pub struct Core {
     pub sr: SessionRequestStore,
     /// Agent-proposed credentials waiting for a human to bring the key.
     pub cp: CredProposalStore,
+    /// The 1Password source's sync state and `op` trust check.
+    pub src: crate::server::SourceState,
     /// Tripwire counters.
     pub tw: TripwireState,
     /// Who is told when something starts waiting.
@@ -65,6 +67,7 @@ impl Core {
             dm: DaemonState::default(),
             sr,
             cp,
+            src: Default::default(),
             tw: TripwireState::default(),
             notifier: None,
             decisions: tokio::sync::watch::channel(0).0,

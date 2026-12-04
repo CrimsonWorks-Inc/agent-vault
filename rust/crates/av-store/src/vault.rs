@@ -42,6 +42,11 @@ use crate::model::{
 use crate::rows;
 use crate::util;
 
+mod source;
+pub use source::{
+    source_token_problem, NewOnePasswordSource, OnePasswordSource, SOURCE_TOKEN_LABEL,
+};
+
 // -------------------------------------------------------------- constants
 
 /// The `vault.json` document version this port reads (`migrate` refuses a
@@ -1816,8 +1821,9 @@ fn unseal(vmk: &Key32, cred: &CredentialRecord, field: &str) -> Result<SecretStr
     )
 }
 
-/// Every unsealed value, retired ones in their window included. Ports
-/// `allSecrets`.
+/// Every unsealed value, retired ones in their window included, and the
+/// 1Password source's token (so the gateway scrubs it like a credential).
+/// Ports `allSecrets`; the token is new with 1Password sources.
 fn all_secrets_in(c: &Connection, vmk: &Key32, now: i64) -> Result<Vec<StoredSecret>> {
     let mut out = Vec::new();
     for cred in rows::credentials_all(c)? {
@@ -1850,6 +1856,7 @@ fn all_secrets_in(c: &Connection, vmk: &Key32, now: i64) -> Result<Vec<StoredSec
             }
         }
     }
+    out.extend(source::source_secret(c, vmk));
     Ok(out)
 }
 

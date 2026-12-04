@@ -17,6 +17,7 @@ pub mod http;
 pub mod listen;
 pub mod mcp;
 pub mod notify;
+pub mod onepassword;
 #[allow(unsafe_code)]
 pub mod peercred;
 pub mod pipeline;

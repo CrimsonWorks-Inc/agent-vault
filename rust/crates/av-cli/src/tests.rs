@@ -5,6 +5,7 @@ use clap::{CommandFactory, Parser};
 
 use crate::cli::{
     AuditCommand, Cli, Command, CredCommand, ListenCommand, McpCommand, SessionCommand,
+    SourceCommand,
 };
 use crate::setup::{SetupCli, SetupCommand};
 use crate::COMMAND_NAMES;
@@ -175,6 +176,74 @@ fn secret_flags_parse_so_they_can_be_refused() {
         .secret_traps
         .webhook_url_underscore
         .is_some());
+    assert!(parse("source add 1password --vault v --token ops_x")
+        .secret_traps
+        .token
+        .is_some());
+}
+
+#[test]
+fn every_command_name_gets_past_the_argv_tables() {
+    for name in COMMAND_NAMES {
+        let argv: Vec<String> = std::iter::once("agent-vault")
+            .chain(name.split(' '))
+            .map(String::from)
+            .collect();
+        let p = crate::prepare(&argv).unwrap_or_else(|e| panic!("{name}: {}", e.message));
+        assert!(p.help_topic.is_none(), "{name} became a help request");
+    }
+}
+
+#[test]
+fn source_flags_survive_the_argv_tables() {
+    let argv = |line: &str| -> Vec<String> {
+        std::iter::once("agent-vault")
+            .chain(line.split_whitespace())
+            .map(String::from)
+            .collect()
+    };
+    let p = crate::prepare(&argv(
+        "source add 1password --vault agent-vault --op /usr/bin/op",
+    ))
+    .unwrap();
+    assert_eq!(
+        p.argv,
+        [
+            "agent-vault",
+            "source",
+            "add",
+            "--vault=agent-vault",
+            "--op=/usr/bin/op",
+            "1password"
+        ]
+    );
+    // The token flag is kept so it is refused, not dropped as unknown.
+    let p = crate::prepare(&argv("source add 1password --vault v --token ops_x")).unwrap();
+    assert!(
+        p.argv.iter().any(|a| a.starts_with("--token")),
+        "{:?}",
+        p.argv
+    );
+}
+
+#[test]
+fn source_commands_from_help_parse() {
+    let Some(Command::Source {
+        command: SourceCommand::Add(a),
+    }) = parse("source add 1password --vault agent-vault --op /usr/bin/op").command
+    else {
+        panic!("not source add")
+    };
+    assert_eq!(
+        (a.kind.as_deref(), a.vault.as_deref(), a.op.as_deref()),
+        (Some("1password"), Some("agent-vault"), Some("/usr/bin/op"))
+    );
+    assert!(matches!(
+        parse("source sync").command,
+        Some(Command::Source {
+            command: SourceCommand::Sync
+        })
+    ));
 }
 
 #[test]

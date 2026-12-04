@@ -30,5 +30,6 @@ mod review_store_1;
 mod rotate;
 mod scrub;
 mod slice_a;
+mod sources;
 mod store_fixes;
 mod templates;

@@ -379,6 +379,24 @@ function Safety({ c }) {
       </Prose>
       <Cmd code={`${c.cli} cred expiry ${c.cred} 2027-01-31\n${c.cli} cred test ${c.cred}`} />
       <Prose>
+        <H3>Keep credentials in step with 1Password</H3>
+        <P>If you keep your keys in 1Password, the daemon can read one vault for you and keep the
+          credentials here in step with it. Make a vault just for agent-vault, give a 1Password service
+          account read-only access to that vault alone, and add the source with the account&apos;s token. The
+          token is read from the terminal or the Sources page, sealed like a credential, and never shown
+          again. The 1Password CLI (<C>op</C>) has to be installed for the whole machine; the Sources page and
+          <C>source add</C> find it where 1Password installs it, or say how to install it. Before every run
+          the daemon checks who owns it and who can change it, and refuses one your own account could replace.</P>
+        <P>Adding the source is the only step. It syncs at once and then every 15 minutes while the vault is
+          unlocked: new items become credentials, edited keys are applied, and a credential
+          already here with the same name, host and key is taken over. Where a key may go comes from the
+          item&apos;s hostname field, or else its website; the title only names the credential. A change to
+          where an existing key goes is never made on its own: the Sources page and <C>source list</C> show it
+          under &ldquo;needs you&rdquo;. A new credential still needs a session you grant before an agent can
+          use it, and removing the source keeps its credentials.</P>
+      </Prose>
+      <Cmd code={`${c.cli} source add 1password --vault agent-vault\n${c.cli} source list\n${c.cli} source sync`} />
+      <Prose>
         <H3>Extra shapes to scrub, and pinned keys</H3>
         <P>Every stored value is already scrubbed from responses. A scrub pattern adds another shape of
           token to redact, for an upstream that hands out tokens of its own. A pin refuses any TLS key for
@@ -464,6 +482,10 @@ ${x} cred quarantine SLUG [--reason T] | cred release SLUG
 ${x} cred move SLUG FOLDER|none  file it under a folder like clients/acme
 ${x} cred rename-folder FROM TO  rename a folder and everything beneath it
 ${x} profiles                   the built-in connector kinds and their ceilings
+${x} source add 1password --vault NAME [--op PATH]
+                               keep credentials in step with a 1Password vault, every 15 minutes
+${x} source list | source sync | source rm
+                               the source and its last sync, sync now, or forget it
 
 ${x} session create --cred S[,S...] [--methods GET,POST] [--paths "/repos/**"]
                [--budget N] [--uses N] [--approval each|on-write|first-use|auto]

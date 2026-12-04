@@ -667,10 +667,24 @@ pub mod winacl {
             }))
     }
 
-    struct AllowAce {
-        sid: String,
-        mask: u32,
-        flags: u8,
+    /// Every entry of a path's DACL, each an allow ACE (a DACL with any
+    /// other kind of entry, or none at all, is an error), for callers that
+    /// judge who may change a file rather than match an exact list. No JS
+    /// source: new with 1Password sources, whose `op` binary is checked
+    /// with it.
+    pub fn dacl_allow_aces(path: &Path) -> std::io::Result<Vec<AllowAce>> {
+        Ok(read_dacl(path)?.1)
+    }
+
+    /// One allow ACE: the trustee's SID string, its access mask and its ACE
+    /// flags.
+    pub struct AllowAce {
+        /// The trustee, as a SID string (`S-1-5-32-544`).
+        pub sid: String,
+        /// The access mask.
+        pub mask: u32,
+        /// The ACE flags (inheritance).
+        pub flags: u8,
     }
 
     fn read_dacl(path: &Path) -> std::io::Result<(bool, Vec<AllowAce>)> {

@@ -1253,3 +1253,10 @@ from = '''if use_ != SidTypeUser {'''
 to = '''if use_ != SidTypeUser && account_name.is_empty() {'''
 test = "enrollment_refuses_a_group_sid"
 target = "windows"
+
+[[mutation]]
+name = "the 1Password source's token is not scrubbed"
+file = "src/vault.rs"
+from = 'out.extend(source::source_secret(c, vmk));'
+to = 'let _ = source::source_secret(c, vmk);'
+test = "sources"

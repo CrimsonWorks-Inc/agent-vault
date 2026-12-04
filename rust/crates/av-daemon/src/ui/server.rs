@@ -29,8 +29,8 @@ pub const IDLE_EXIT_MS: u64 = 30 * 60_000;
 pub const STRICT_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 /// Calls that need a WebAuthn assertion over the operation. Ports `GATED`,
-/// plus credential proposals.
-pub const GATED: [&str; 22] = [
+/// plus credential proposals and the 1Password source.
+pub const GATED: [&str; 23] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -53,10 +53,11 @@ pub const GATED: [&str; 22] = [
     "DELETE templates",
     "DELETE credentials/pins",
     "POST presence/rotate",
+    "POST sources",
 ];
 /// Gated calls the daemon checks again itself. Ports `DAEMON_VERIFIED`, plus
-/// credential proposals.
-pub const DAEMON_VERIFIED: [&str; 15] = [
+/// credential proposals and the 1Password source.
+pub const DAEMON_VERIFIED: [&str; 16] = [
     "POST credentials",
     "DELETE credentials",
     "POST sessions",
@@ -72,6 +73,7 @@ pub const DAEMON_VERIFIED: [&str; 15] = [
     "POST templates",
     "DELETE credentials/pins",
     "POST presence/rotate",
+    "POST sources",
 ];
 /// The one response that may carry a capability. Ports `HANDOFF`.
 pub const HANDOFF: [&str; 1] = ["POST sessions"];
@@ -1086,6 +1088,7 @@ impl UiServer {
             "POST templates" => of("template.save", body),
             "DELETE templates" => of("template.delete", &json!({"name": q("name")})),
             "POST presence/rotate" => of("presence.enroll", body),
+            "POST sources" => of("source.add", body),
             other => Ok(json!({"op": other})),
         }
     }
@@ -1652,6 +1655,16 @@ impl UiServer {
                     .await?)
             }
             "GET notify" => ok(self.control("GET", "/v1/notify", None).await?),
+            "GET sources" => ok(self.control("GET", "/v1/sources", None).await?),
+            "POST sources" => ok(self
+                .control("POST", "/v1/sources", Some(body.clone()))
+                .await?),
+            "POST sources/remove" => ok(self
+                .control("POST", "/v1/sources/remove", Some(json!({})))
+                .await?),
+            "POST sources/sync" => ok(self
+                .control("POST", "/v1/sources/sync", Some(json!({})))
+                .await?),
             "POST sessions/narrow" => {
                 let mut m = body.as_object().cloned().unwrap_or_default();
                 m.remove("presence");
