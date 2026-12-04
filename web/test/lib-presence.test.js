@@ -19,6 +19,7 @@ const SAMPLES = [
   ['cred.expiry_set', { slug: 'gh', expires_at: null }],
   ['presence.enroll', { credentialId: 'x', publicKey: 'y', counter: 0 }],
   ['vault.lock', {}],
+  ['source.add', { kind: '1password', vault: 'agent-vault', op_path: '/usr/bin/op', value: 'ops_test-not-a-token' }],
 ]
 
 test('the digested fields are the servers\' list', () => {

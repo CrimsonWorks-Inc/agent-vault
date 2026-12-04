@@ -62,7 +62,8 @@
 //!    flags are exactly `--map`, `--route`, `--header`, `--add`
 //!    (`REPEATABLE`); they are `Vec<String>`.
 //! 6. **Secret flags.** `--value`, `--webhook-url`, `--webhook_url`,
-//!    `--recovery-passphrase`, `--recovery_passphrase` on any command are
+//!    `--recovery-passphrase`, `--recovery_passphrase`, and `--token` (new
+//!    with 1Password sources, not in the JS) on any command are
 //!    refused with `secrets are read from the terminal or stdin, never
 //!    command-line flags` (USAGE) before the handler runs. They are declared
 //!    as hidden global flags ([`SecretFlagTraps`]) so the runner can emit that
@@ -123,8 +124,9 @@ pub struct Cli {
 
 /// Secret-carrying flags the JS refuses on every command: `['value',
 /// 'webhook-url', 'webhook_url', 'recovery-passphrase',
-/// 'recovery_passphrase']` in `main` in `src/cli/index.js`. Any of them
-/// present is a usage error before the handler runs.
+/// 'recovery_passphrase']` in `main` in `src/cli/index.js`, plus `--token`,
+/// new with 1Password sources. Any of them present is a usage error before
+/// the handler runs.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SecretFlagTraps {
     /// `--value`
@@ -142,6 +144,10 @@ pub struct SecretFlagTraps {
     /// `--recovery_passphrase`
     #[arg(long = "recovery_passphrase", global = true, hide = true, num_args = 0..=1)]
     pub recovery_passphrase_underscore: Option<Option<String>>,
+    /// `--token` (a 1Password service-account token is read from the
+    /// terminal too)
+    #[arg(long = "token", global = true, hide = true, num_args = 0..=1)]
+    pub token: Option<Option<String>>,
 }
 
 impl SecretFlagTraps {
@@ -153,6 +159,7 @@ impl SecretFlagTraps {
             || self.webhook_url_underscore.is_some()
             || self.recovery_passphrase_dash.is_some()
             || self.recovery_passphrase_underscore.is_some()
+            || self.token.is_some()
     }
 }
 
@@ -187,6 +194,13 @@ pub enum Command {
         /// The `cred` subcommand.
         #[command(subcommand)]
         command: CredCommand,
+    },
+    /// A 1Password vault the daemon reads credentials from. No JS source:
+    /// new with 1Password sources (docs/design/1password-source.md).
+    Source {
+        /// The `source` subcommand.
+        #[command(subcommand)]
+        command: SourceCommand,
     },
     /// Sessions. Ports the `session:*` handlers in `src/cli/index.js` and
     /// `src/cli/control-commands.js`.
@@ -474,6 +488,34 @@ pub struct CredAddArgs {
     /// `YYYY-MM-DD` or `none`.
     #[arg(long)]
     pub expires: Option<String>,
+}
+
+/// `source ...`. No JS source: new with 1Password sources.
+#[derive(Debug, Clone, Subcommand)]
+pub enum SourceCommand {
+    /// Set up the 1Password source, or give it a new token (read from the
+    /// terminal, never argv). It then keeps agent-vault in step on its own.
+    Add(SourceAddArgs),
+    /// The source and its last sync.
+    List,
+    /// Sync now instead of at the next 15-minute check.
+    Sync,
+    /// Forget the source and its token. Its credentials stay.
+    Rm,
+}
+
+/// `source add [1password] --vault NAME [--op PATH]`. No JS source.
+#[derive(Debug, Clone, Default, Args)]
+pub struct SourceAddArgs {
+    /// The kind of source; `1password`, the only one, when absent.
+    pub kind: Option<String>,
+    /// The 1Password vault, by name or id.
+    #[arg(long)]
+    pub vault: Option<String>,
+    /// The 1Password CLI (`op`), installed for the whole machine; when absent,
+    /// the one the daemon finds where 1Password's installers put it.
+    #[arg(long)]
+    pub op: Option<String>,
 }
 
 /// `cred rotate <slug> [--field F] [--revoke] [--retire-hours N]

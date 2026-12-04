@@ -107,6 +107,9 @@ pub mod id {
     pub const SCRUB_PATTERN: &str = "sp_";
     /// Ports the `vlt_` prefix of `id.vault` in `src/store/ids.js`.
     pub const VAULT: &str = "vlt_";
+    /// The prefix of a credential source's id. No JS prefix: new with
+    /// 1Password sources.
+    pub const SOURCE: &str = "src_";
 
     /// Ports `id.workspace` in `src/store/ids.js`.
     pub fn workspace() -> String {
@@ -156,6 +159,11 @@ pub mod id {
     /// Ports `id.vault` in `src/store/ids.js`.
     pub fn vault() -> String {
         [VAULT, &super::ulid()].concat()
+    }
+    /// A credential source's id. No JS function: new with 1Password
+    /// sources.
+    pub fn source() -> String {
+        [SOURCE, &super::ulid()].concat()
     }
 }
 

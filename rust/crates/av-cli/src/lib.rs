@@ -31,6 +31,7 @@ pub mod mcp_install;
 pub mod policy_input;
 pub mod prompt;
 pub mod setup;
+pub mod source_commands;
 pub mod watch;
 /// The archive checks compile into non-Windows test runs so they are
 /// exercised here. The Windows build uses the module above.
@@ -237,8 +238,9 @@ pub(crate) fn load_client_state() -> Value {
 
 /// Every command as a human types it. Ports `COMMAND_NAMES` in
 /// `src/cli/index.js` (`Object.keys(COMMANDS)` in definition order, with the
-/// `controlCommands` keys merged after), plus `migrate`, new in the port.
-pub const COMMAND_NAMES: [&str; 80] = [
+/// `controlCommands` keys merged after), plus `migrate`, new in the port,
+/// and the `source` commands, new with 1Password sources.
+pub const COMMAND_NAMES: [&str; 84] = [
     "setup",
     "daemon",
     "upgrade",
@@ -319,6 +321,10 @@ pub const COMMAND_NAMES: [&str; 80] = [
     "audit verify",
     "preflight",
     "migrate",
+    "source add",
+    "source list",
+    "source sync",
+    "source rm",
 ];
 
 /// The control route the companion asks for a challenge on.
@@ -1076,6 +1082,12 @@ async fn dispatch(ctx: &Context, command: cli::Command) -> Outcome {
                 control_commands::cred_rename_folder(ctx, &a).await
             }
         },
+        Command::Source { command } => match command {
+            cli::SourceCommand::Add(a) => source_commands::source_add(ctx, &a).await,
+            cli::SourceCommand::List => source_commands::source_list(ctx).await,
+            cli::SourceCommand::Sync => source_commands::source_sync(ctx).await,
+            cli::SourceCommand::Rm => source_commands::source_rm(ctx).await,
+        },
         Command::Session { command } => match command {
             cli::SessionCommand::Create(a) => commands::session_create(ctx, &a).await,
             cli::SessionCommand::List => commands::session_list(ctx).await,
@@ -1335,6 +1347,10 @@ fn help_text(ctx: &Context) -> String {
                                        stop all use at once, and undo it
   cred move <slug> <folder|none>       file it under a folder like clients/acme
   cred rename-folder <from> <to>       rename a folder and everything beneath it
+  source add 1password --vault NAME [--op PATH]
+                                       keep credentials in step with a 1Password vault
+  source list | source sync            the source and its last sync, or sync now
+  source rm                            forget the source; its credentials stay
 
 {sessions}
   session create --cred <slug>[,<slug>...] [--methods GET,POST] [--paths \"/repos/**\"]

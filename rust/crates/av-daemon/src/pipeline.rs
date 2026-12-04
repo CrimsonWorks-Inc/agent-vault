@@ -1929,6 +1929,13 @@ impl Core {
         // Nothing a panic leaves waiting can be finished: a proposal would
         // add a key the moment someone typed it.
         self.cp_deny_all("panic");
+        // The 1Password source stops: its token is forgotten (its credentials
+        // stay) until a human adds the source again.
+        match self.vault.remove_onepassword_source().v() {
+            Ok(true) => self.src.forget(),
+            Ok(false) => {}
+            Err(_) => self.audit("tripwire.panic_partial", json!({"step": "source"}))?,
+        }
         let reason_text = match &reason {
             Some(r) => {
                 let safe = self.pl_safe_message(r, None);

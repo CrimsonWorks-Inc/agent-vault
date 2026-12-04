@@ -42,7 +42,7 @@ test('routes: the old page\'s fragments still open the same views', () => {
   assert.deepEqual(parseHash(''), { page: 'overview', rest: '' })
   assert.deepEqual(parseHash('#audit/%E0%A4%A'), { page: 'audit', rest: '' })
   assert.equal(formatHash('approvals', 'req/1'), '#approvals/req%2F1')
-  assert.deepEqual(PAGES.map((p) => p.id).sort(), ['approvals', 'audit', 'containment', 'credentials', 'docs', 'notifications', 'overview', 'sessions', 'settings', 'templates'])
+  assert.deepEqual(PAGES.map((p) => p.id).sort(), ['approvals', 'audit', 'containment', 'credentials', 'docs', 'notifications', 'overview', 'sessions', 'settings', 'sources', 'templates'])
 })
 
 test('notifications: the first look primes, later looks announce what is new', () => {

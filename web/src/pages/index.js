@@ -9,12 +9,14 @@ import { Notifications } from './Notifications.jsx'
 import { Overview } from './Overview.jsx'
 import { Sessions } from './Sessions.jsx'
 import { Settings } from './Settings.jsx'
+import { Sources } from './Sources.jsx'
 import { Templates } from './Templates.jsx'
 
 export const PAGE_COMPONENTS = {
   overview: Overview,
   approvals: Approvals,
   credentials: Credentials,
+  sources: Sources,
   sessions: Sessions,
   templates: Templates,
   audit: Audit,

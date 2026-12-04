@@ -637,3 +637,24 @@ file = "src/sites.rs"
 from = '''    (site.kind == SiteKind::Header && FRAMING_HEADERS.contains(&name))'''
 to = '''    (site.kind == SiteKind::Header && FRAMING_HEADERS.is_empty())'''
 test = "a_site_names_a_real_header"
+
+[[mutation]]
+name = "a 1Password item's user name and password in its address are dropped, not refused"
+file = "src/sources/onepassword.rs"
+from = "    if address.userinfo {"
+to = "    if false {"
+test = "a_password_in_an_address_is_refused_and_never_quoted"
+
+[[mutation]]
+name = "a duplicate 1Password item is offered the source's own credential to adopt"
+file = "src/sources/onepassword.rs"
+from = "            claimed.insert(cred.slug.clone(), item_id.clone());"
+to = "            let _ = (cred, item_id);"
+test = "a_name_two_items_want_goes_to_neither_newcomer"
+
+[[mutation]]
+name = "a credential with several keys is adoptable by a 1Password item"
+file = "src/sources/onepassword.rs"
+from = "    if live.fields != 1 {"
+to = "    if false {"
+test = "where_a_key_goes_is_never_changed_by_a_sync"

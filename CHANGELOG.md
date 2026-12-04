@@ -12,6 +12,42 @@
   this (`ds_user_id`, then `sessionid`). Each line now stays its own, as in
   Node. Custody also splits a value a server folded itself, at a comma
   followed by `name=`, so a date's comma never splits it.
+- **A 1Password source.** If you keep your keys in 1Password, the daemon
+  can read one vault for you, with a read-only service account, and keep
+  credentials in step with it. Set it up once with
+  `agent-vault source add 1password --vault <name>` or on the new Sources
+  page: the service-account token is read from the terminal or the page,
+  sealed under the vault key like a credential, never returned, and
+  scrubbed from any output. That one step, confirmed with your passphrase
+  or fingerprint, is all: it syncs at once and then every 15 minutes while
+  the vault is unlocked, adding new items, applying edited keys, and taking
+  over credentials already here under the same name and host that already
+  hold the item's key (an item never replaces a key you typed in).
+  `source list` and the page say what the last sync did and what needs
+  you; `source sync` or **Sync now** doesn't wait.
+- **Where a key goes comes from 1Password's own fields, and never changes
+  on its own.** An item's hostname field, else its website, decides the
+  credential's kind and host; its title only names it, and the name is
+  fixed once the credential exists. A change of kind, host or scheme, a
+  name two items want, or an item that's gone is left for you. New
+  credentials still need a session you grant before any agent can use
+  them.
+- **How it changes a credential.** An edited item rotates its credential
+  in place (grants and expiry kept, the old key retired after 24 hours,
+  held approvals denied). A credential holding more than one key is never
+  touched. Removing the source keeps its credentials, and `panic` removes
+  the source (its token, not its credentials) until you add it again.
+- **The daemon runs `op` only if it trusts it.** The 1Password CLI must be
+  installed for the whole machine, on a local drive. Before every run the
+  daemon checks that an administrator (Windows) or root (macOS, Linux) owns
+  it and every folder above it, and that nobody else can write them.
+  The daemon looks for it only where 1Password's installers put it, never
+  on `PATH`; `source add` and the Sources page use the one it finds, or say
+  how to install it on this system when there is none. `op` runs with a
+  cleared environment, the token only in `OP_SERVICE_ACCOUNT_TOKEN`, a
+  30 s timeout and capped output, and never under the vault's lock. A sync
+  runs at most once a minute and reads only the item list plus the items
+  that are new or edited.
 
 ## 0.9.0
 

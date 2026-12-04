@@ -103,6 +103,10 @@ credentials                          (the value is read from the terminal, never
                                        stop all use at once, and undo it
   cred move <slug> <folder|none>       file it under a folder like clients/acme
   cred rename-folder <from> <to>       rename a folder and everything beneath it
+  source add 1password --vault NAME [--op PATH]
+                                       keep credentials in step with a 1Password vault
+  source list | source sync            the source and its last sync, or sync now
+  source rm                            forget the source; its credentials stay
 
 sessions and placeholders
   session create --cred <slug>[,<slug>...] [--methods GET,POST] [--paths \"/repos/**\"]
@@ -218,6 +222,25 @@ fn secret_flags_are_refused_and_not_echoed() {
     let combined = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(combined.contains("secrets are read from the terminal or stdin"));
     assert!(!combined.contains(secret), "the secret was echoed");
+
+    // A 1Password service-account token is read the same way.
+    let token = "ops_fixtureNOTREAL0011223344";
+    let out = av(
+        tmp.path(),
+        &[
+            "source",
+            "add",
+            "1password",
+            "--vault",
+            "v",
+            "--token",
+            token,
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let combined = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(combined.contains("secrets are read from the terminal or stdin"));
+    assert!(!combined.contains(token), "the token was echoed");
 }
 
 #[test]

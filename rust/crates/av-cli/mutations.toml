@@ -1505,3 +1505,17 @@ from = "candidate != root && candidate.starts_with(root)"
 to = "candidate != root"
 test = "mac_apps::tests::canonical_process_trees_stay_under_programs"
 target = "windows"
+
+[[mutation]]
+name = "a 1Password token on the command line is dropped as an unknown flag, not refused"
+file = "src/argv.rs"
+from = '    "token",'
+to = '    "token-unused",'
+test = "source_flags_survive_the_argv_tables"
+
+[[mutation]]
+name = "the CLI takes a 1Password token from the command line"
+file = "src/cli.rs"
+from = "            || self.token.is_some()"
+to = "            || false"
+test = "secret_flags_are_refused"

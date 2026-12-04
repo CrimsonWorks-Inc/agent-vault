@@ -7,6 +7,7 @@ export const PAGES = [
   { id: 'overview', label: 'Overview' },
   { id: 'approvals', label: 'Approvals' },
   { id: 'credentials', label: 'Credentials' },
+  { id: 'sources', label: 'Sources' },
   { id: 'sessions', label: 'Sessions' },
   { id: 'templates', label: 'Templates' },
   { id: 'audit', label: 'Audit' },

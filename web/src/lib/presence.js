@@ -146,6 +146,7 @@ export function describeOperation(operation) {
     'template.save': () => `save template ${o.name ?? ''}`,
     'template.delete': () => `delete template ${o.name ?? ''}`,
     'presence.enroll': () => 'replace the confirmation authenticator',
+    'source.add': () => `read credentials from the 1Password vault ${o.vault ?? ''} and keep them in step`,
   }[o.op]
   return (said ? said() : String(o.op ?? 'this change')).replace(/\s+$/, '')
 }
