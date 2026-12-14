@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 - **Fixed: a session cookie could reach ioLite Browser as it was.** The
   upstream client joined a response's `Set-Cookie` lines into one with

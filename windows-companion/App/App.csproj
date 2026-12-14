@@ -6,7 +6,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>agent-vault-companion</AssemblyName>
-    <Version Condition="'$(Version)' == ''">0.9.0</Version>
+    <Version Condition="'$(Version)' == ''">0.9.1</Version>
     <FileVersion>$(Version)</FileVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <StartupHookSupport>false</StartupHookSupport>
