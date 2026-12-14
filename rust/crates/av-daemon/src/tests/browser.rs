@@ -350,6 +350,90 @@ async fn hardening_set_cookie_lines_joined_into_one_are_each_taken_into_custody(
     assert!(!everything.contains(SESSION), "{everything}");
 }
 
+/// A site that sets a CSRF token beside its session cookie and prints the
+/// token into its pages, as Instagram does. The token is not a credential:
+/// it reaches the browser as it is and the page is not rewritten, while the
+/// session cookie stays in the vault.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_csrf_token_reaches_the_page_as_it_is_and_the_session_cookie_stays_held() {
+    const CSRF: &str = "test-csrf-token-0123456789abcdef";
+    let b = browser().await;
+    b.w.up.answer(Box::new(|r: &UpstreamRequest| {
+        if r.url.ends_with("/session") {
+            return Ok(UpstreamResponse {
+                status: 200,
+                headers: vec![
+                    (
+                        "set-cookie".into(),
+                        format!("csrftoken={CSRF}; Domain=.example.test; Path=/; Secure"),
+                    ),
+                    (
+                        "set-cookie".into(),
+                        format!(
+                            "sessionid={SESSION}; Domain=.example.test; Path=/; Secure; HttpOnly"
+                        ),
+                    ),
+                ],
+                body: Body::Full(Vec::new()),
+            });
+        }
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "text/html".into())],
+            body: Body::Full(
+                format!(r#"<script>config({{"csrf_token":"{CSRF}"}})</script>"#).into_bytes(),
+            ),
+        })
+    }));
+    let form = format!("login=me&password={}", b.placeholder);
+    let a = through(&b, HOST, post_form("/session", &form))
+        .await
+        .unwrap();
+    assert_eq!(a.status, 200, "{}", a.body);
+    let cookies = a.all("set-cookie");
+    assert_eq!(
+        cookies[0],
+        format!("csrftoken={CSRF}; Domain=.example.test; Path=/; Secure"),
+        "{cookies:?}"
+    );
+    assert!(cookies[1].starts_with("sessionid=avc1."), "{cookies:?}");
+    let token = cookies[1]
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_string();
+
+    // The next page names the session with the custody token and prints the
+    // CSRF token: it arrives unchanged.
+    let a = through(
+        &b,
+        HOST,
+        get(
+            "/home",
+            &format!("Cookie: csrftoken={CSRF}; sessionid={token}\r\n"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(
+        a.body,
+        format!(r#"<script>config({{"csrf_token":"{CSRF}"}})</script>"#)
+    );
+    assert!(a.all("av-redacted").is_empty(), "{:?}", a.headers);
+    let hits = b.w.up.hits.lock().unwrap();
+    let cookie = hits[1]
+        .headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(cookie, format!("csrftoken={CSRF}; sessionid={SESSION}"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn hardening_a_placeholder_anywhere_but_its_site_is_refused_through_the_browser_too() {
     let b = browser().await;

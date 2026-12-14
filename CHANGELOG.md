@@ -12,6 +12,13 @@
   this (`ds_user_id`, then `sessionid`). Each line now stays its own, as in
   Node. Custody also splits a value a server folded itself, at a comma
   followed by `name=`, so a date's comma never splits it.
+- **CSRF cookies go to ioLite Browser as they are.** A cookie whose name
+  carries `csrf` or `xsrf` (`csrftoken`, `XSRF-TOKEN`, `_csrf`) is no longer
+  taken into custody. It's worthless without the session cookie, which is
+  still held. Pages read it back from the cookie or from their own HTML, and
+  holding it put a custody token where the page expected its token, so the
+  scrubber rewrote the page too: Instagram's app stopped on its splash
+  screen.
 
 ## 0.9.0
 
