@@ -2,6 +2,11 @@
 
 ## 0.9.1
 
+- **serde_json 1.0.157.** Fixes three advisories in the JSON parser the
+  daemon uses on agent and upstream input: RUSTSEC-2026-0650 (a deeply
+  nested value could overflow the stack and crash the daemon),
+  RUSTSEC-2026-0649 (a raw value read from a map skipped validation) and
+  RUSTSEC-2026-0659 (an error message that wasn't valid UTF-8).
 - **Fixed: a session cookie could reach ioLite Browser as it was.** The
   upstream client joined a response's `Set-Cookie` lines into one with
   `, `, and cookie custody read that line as a single cookie. When the first
