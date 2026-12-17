@@ -2,6 +2,14 @@
 
 ## 0.9.1
 
+- **serde_json 1.0.157.** Fixes three advisories in the JSON parser the
+  daemon uses on agent and upstream input: RUSTSEC-2026-0650 (a deeply
+  nested value could overflow the stack and crash the daemon),
+  RUSTSEC-2026-0649 (a raw value read from a map skipped validation) and
+  RUSTSEC-2026-0659 (an error message that wasn't valid UTF-8).
+- **ecdsa 0.17.1, and serde and pin-project-lite past yanked releases.**
+  RUSTSEC-2026-0675 is a nonce reuse in P-521 signing. agent-vault only
+  verifies P-256 signatures from the companion, so it never applied here.
 - **Fixed: a session cookie could reach ioLite Browser as it was.** The
   upstream client joined a response's `Set-Cookie` lines into one with
   `, `, and cookie custody read that line as a single cookie. When the first
